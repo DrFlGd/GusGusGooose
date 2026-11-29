@@ -54,7 +54,7 @@ for (const [version, built] of Object.entries(builds)) {
       assert.ok(inside.subtract(ch.cut).volume() < 1e-6, `${name}: key inside the channel`);
       assert.ok(inside.subtract(b.bodySolid).volume() < 1e-6, `${name}: key not proud of the body`);
       const grown = Manifold.union([ch.magnet, ch.magnet.translate([0.5, 0, 0]), ch.magnet.translate([-0.5, 0, 0]), ch.magnet.translate([0, 0.5, 0]), ch.magnet.translate([0, -0.5, 0]), ch.magnet.translate([0, 0, 0.5]), ch.magnet.translate([0, 0, -0.5])]);
-      assert.ok(ch.key.intersect(grown).volume() < 1e-6, `${name}: key clear of the magnet`);
+      if (!ch.cradled) assert.ok(ch.key.intersect(grown).volume() < 1e-6, `${name}: key clear of the magnet`);
       if (ch.options.style === 'flat') {
         // a flat key: its long faces are planes, so it lies on one; the bar's silhouette matches the bore
         const bb = inside.getMesh();
@@ -69,6 +69,43 @@ for (const [version, built] of Object.entries(builds)) {
       const path = ch.spec.drop > 0 ? [ch.junction, ch.spec.mouth] : [ch.spec.mouth];
       const travel = sweep(Manifold, ch.magnet, ch.spec.seat.center, path);
       assert.ok(travel.intersect(b.bodySolid).subtract(ch.cut).volume() < 1e-6, `${name}: the magnet slides all the way in`);
+    }
+  });
+}
+
+test('the wing keys carry their magnets; the head key does not (2026-11-29)', async () => {
+  for (const [version, built] of Object.entries(builds)) {
+    const b = await built;
+    assert.deepEqual(Object.entries(b.channels).filter(([, ch]) => ch.cradled).map(([n]) => n), ['left_wing', 'right_wing'], version);
+  }
+  const b = await builds['flat on its side'];
+  const off = await buildSlots(parts, voidParts, { ...DEFAULT_SLOTS, cradle: null }, () => {});
+  assert.ok(Object.values(off.channels).every((ch) => !ch.cradled), 'cradle: null turns them off');
+});
+
+for (const [version, built] of Object.entries(builds)) {
+  test(`${version}: a wing key and its glued magnet push home together, and the magnet lands flat on the seat's outer face`, async () => {
+    const b = await built;
+    const { Manifold } = await manifold();
+    for (const name of ['left_wing', 'right_wing']) {
+      const ch = b.channels[name];
+      const along = (s: number) => ch.direction.map((d) => d * s) as V3;
+      // the magnet sits in the key's pocket: touching, not overlapping, and held over a good part of its surface
+      assert.ok(ch.key.intersect(ch.magnet).volume() < 1e-6, `${name}: the magnet fits the pocket`);
+      const shell = Manifold.union([0.3, -0.3].flatMap((t) => [[t, 0, 0], [0, t, 0], [0, 0, t]].map((v) => ch.magnet.translate(v as V3)))).subtract(ch.magnet);
+      const held = ch.key.intersect(shell).volume();
+      assert.ok(held > 15, `${name}: the key wraps ${held.toFixed(1)} mm³ of the magnet's skin`);
+      // the pocket is open toward the seat's outer face: the magnet lifts out that way without touching the key
+      const seat = ch.spec.seat, thin = seat.axes[seat.size.indexOf(Math.min(...seat.size))];
+      const out = (thin[0] * ch.frame.through[0] + thin[1] * ch.frame.through[1] + thin[2] * ch.frame.through[2] > 0 ? thin : thin.map((v) => -v)) as V3;
+      for (let s = 0.25; s <= 6; s += 0.25) assert.ok(ch.key.intersect(ch.magnet.translate(out.map((v) => v * s) as V3)).volume() < 1e-3, `${name}: the magnet drops into its pocket from outside`);
+      // the pair slides from beyond the mouth all the way home without touching the printed body
+      const pair = Manifold.union([ch.key, ch.magnet]);
+      for (let s = 0; s <= ch.length + 4; s += 0.5) assert.ok(pair.translate(along(s)).intersect(b.goose.body).volume() < 1e-4, `${name}: the pair passes ${s} mm out`);
+      // the magnet is what stops it: pushed 0.1 mm further the magnet runs into the wall, the key alone would go 0.5 mm further
+      assert.ok(ch.magnet.translate(along(-0.1)).intersect(b.goose.body).volume() > 1e-4, `${name}: the magnet is home`);
+      assert.ok(ch.key.translate(along(-0.5)).intersect(b.goose.body).volume() < 1e-4, `${name}: the key does not bottom before the magnet`);
+      assert.equal(ch.key.decompose().length, 1, `${name}: the key is one piece`);
     }
   });
 }
@@ -131,7 +168,7 @@ test('the head key\'s tongue stands proud, fits the beak\'s pocket and misses th
   assert.equal(b.beak.decompose().length, 1, 'the beak stays one piece');
 });
 
-test('the print lays the loose parts flat: flat keys on a side, upright keys standing on their level end', async () => {
+test('the print lays the loose parts flat: every goose key lies down, the wing keys pocket up', async () => {
   for (const [version, built] of Object.entries(builds)) {
     const b = await built;
     const objects = layoutBuild(b);
@@ -141,12 +178,24 @@ test('the print lays the loose parts flat: flat keys on a side, upright keys sta
       let zMin = Infinity, zMax = -Infinity;
       for (let i = 2; i < P.length; i += 3) { zMin = Math.min(zMin, P[i]); zMax = Math.max(zMax, P[i]); }
       assert.ok(Math.abs(zMin) < 1e-3, `${version}: ${o.name} sits on the plate`);
-      const tall = o.name.includes('wing') && b.options.keyEnd === 'level' && b.options.style === 'flat';
+      // wing keys that carry their magnets always lie down, so only the head key could stand, and it never does
+      const tall = false;
       assert.ok(tall ? zMax > 30 : zMax < 25, `${version}: ${o.name} is ${zMax.toFixed(1)} mm tall`);
     }
     for (const [name, ch] of Object.entries(b.channels)) {
       const down = keyDown(name, ch);
       assert.ok(Math.abs(Math.hypot(...down) - 1) < 1e-6, `${version}: ${name} key has a unit down`);
+      if (ch.cradled) assert.ok(down[0] * ch.frame.through[0] + down[1] * ch.frame.through[1] + down[2] * ch.frame.through[2] < -0.8, `${version}: ${name} key lies pocket up`);
     }
+  }
+});
+
+test('without the cradle, upright wing keys still stand on their level end', async () => {
+  const b = await buildSlots(parts, voidParts, { ...DEFAULT_SLOTS, style: 'flat', keyEnd: 'level', cradle: null }, () => {});
+  for (const o of layoutBuild(b).filter((o) => o.name.includes('wing'))) {
+    const P = o.parts[0].mesh.positions;
+    let zMax = -Infinity;
+    for (let i = 2; i < P.length; i += 3) zMax = Math.max(zMax, P[i]);
+    assert.ok(zMax > 30, `${o.name} stands ${zMax.toFixed(1)} mm tall`);
   }
 });
