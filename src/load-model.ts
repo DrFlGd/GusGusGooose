@@ -9,7 +9,8 @@
 import type { Manifold as ManifoldT } from 'manifold-3d';
 import { parseStl, type IndexedMesh } from './stl.ts';
 import { parseObj } from './obj.ts';
-import { parse3mfProject, transformMesh, type Part } from './threemf-parse.ts';
+import { parse3mfProject, transformMesh, type Part, type Project, type Xf } from './threemf-parse.ts';
+import { InsideTest } from './inside-mesh.ts';
 import { bakePaint, cloneTree, forEachLeaf, type PaintNode } from './paint-tree.ts';
 import { fromManifold, manifold, toManifold, toManifoldTagged } from './fit.ts';
 import { voxelRebuild, type RepairOptions } from './repair.ts';
@@ -44,6 +45,60 @@ export interface LoadOptions {
   repair?: boolean;
   /** voxel size for that rebuild, mm; default from the part's size */
   voxel?: number;
+  /** 3MF: only these top-level objects (build item ids, `Part.group`); default all */
+  objects?: string[];
+  /** 3MF: each object in its own frame (as designed) instead of where the slicer's plate put it (laid down for printing) */
+  objectFrame?: boolean;
+}
+
+/** One top-level object of a 3MF, for choosing which to use. */
+export interface ObjectInfo {
+  id: string;
+  name: string;
+  parts: number;
+  triangles: number;
+  /** size in its own frame, mm */
+  size: [number, number, number];
+  /** colours it prints in (#rrggbb), its own slot first */
+  colours: string[];
+}
+
+/** The 3MF's top-level objects, in file order. */
+export function objectsOf(project: Project): ObjectInfo[] {
+  const out = new Map<string, ObjectInfo & { min: number[]; max: number[] }>();
+  for (const p of project.parts) {
+    let o = out.get(p.group);
+    if (!o) { o = { id: p.group, name: p.objectName ?? p.name, parts: 0, triangles: 0, size: [0, 0, 0], colours: [], min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] }; out.set(p.group, o); }
+    const slots: number[] = [];
+    if (p.extruder) slots.push(p.extruder);
+    if (p.faceExtruder) for (const s of new Set(p.faceExtruder)) if (s) slots.push(s);
+    if (p.paintTrees) for (const tree of p.paintTrees.values()) forEachLeaf(tree, (l) => { if (l.material) slots.push(l.material); });
+    for (const s of slots) { const c = project.colours[s - 1] ?? DEFAULT_SLOT_COLOURS[(s - 1) % DEFAULT_SLOT_COLOURS.length]; if (!o.colours.includes(c)) o.colours.push(c); }
+    if (p.kind !== 'normal') continue;
+    o.parts++;
+    o.triangles += p.mesh.triangles.length / 3;
+    const m = transformMesh(p.local, p.objectTransform);
+    for (let i = 0; i < m.positions.length; i += 3) for (let k = 0; k < 3; k++) { o.min[k] = Math.min(o.min[k], m.positions[i + k]); o.max[k] = Math.max(o.max[k], m.positions[i + k]); }
+  }
+  return [...out.values()].filter((o) => o.parts).map(({ min, max, ...o }) => ({ ...o, size: [max[0] - min[0], max[1] - min[1], max[2] - min[2]] as [number, number, number] }));
+}
+
+/**
+ * Faces of a part that lie inside one of its object's colouring modifiers
+ * (a slicer modifier volume with its own filament) take that filament, as
+ * the slicer prints them; painted faces keep their paint. Later modifiers
+ * win where they overlap, as in the slicer.
+ */
+function modifierColours(mesh: IndexedMesh, faceMaterial: Uint8Array, painted: Uint8Array | undefined, modifiers: { mesh: IndexedMesh; material: number }[]) {
+  const P = mesh.positions, T = mesh.triangles;
+  for (const m of modifiers) {
+    const test = new InsideTest(m.mesh);
+    for (let t = 0; t < faceMaterial.length; t++) {
+      if (painted?.[t]) continue;
+      const a = T[t * 3] * 3, b = T[t * 3 + 1] * 3, c = T[t * 3 + 2] * 3;
+      if (test.contains((P[a] + P[b] + P[c]) / 3, (P[a + 1] + P[b + 1] + P[c + 1]) / 3, (P[a + 2] + P[b + 2] + P[c + 2]) / 3)) faceMaterial[t] = m.material;
+    }
+  }
 }
 
 /**
@@ -68,11 +123,26 @@ async function solidOf(mesh: IndexedMesh, opts: LoadOptions, repaired: { parts: 
 export async function loadModel(name: string, data: ArrayBuffer | Uint8Array, opts: LoadOptions = {}): Promise<LoadedModel> {
   const ext = name.toLowerCase().slice(name.lastIndexOf('.'));
   const repaired = { parts: 0, voxel: 0 };
-  if (ext === '.3mf') {
-    const { parts, colours, names } = await parse3mfProject(data);
+  if (ext === '.3mf') return loadProject(await parse3mfProject(data), opts);
+  let mesh: IndexedMesh;
+  if (ext === '.obj') mesh = parseObj(new TextDecoder().decode(data instanceof Uint8Array ? data : new Uint8Array(data)));
+  else if (ext === '.stl') mesh = parseStl(data);
+  else throw new Error(`unsupported model format ${ext || name}; use STL, OBJ or 3MF`);
+  const solid = await solidOf(mesh, opts, repaired);
+  return { solid, parts: 1, triangles: mesh.triangles.length / 3, repaired: repaired.parts ? repaired : undefined };
+}
+
+/** A parsed 3MF as one solid (see `loadModel`), so a file read once can be loaded object by object. */
+export async function loadProject(project: Project, opts: LoadOptions = {}): Promise<LoadedModel> {
+  const repaired = { parts: 0, voxel: 0 };
+  {
+    const { colours, names } = project;
+    const parts = opts.objects ? project.parts.filter((p) => opts.objects!.includes(p.group)) : project.parts;
+    const xfOf = (p: Part): Xf => (opts.objectFrame ? p.objectTransform : p.transform);
     const { Manifold } = await manifold();
     const printed = parts.filter((p) => p.kind !== 'modifier');
-    const slots = usedSlots(printed);
+    const colouring = parts.filter((p) => p.kind === 'modifier' && p.extruder);
+    const slots = usedSlots([...printed, ...colouring.map((p) => ({ ...p, kind: 'normal' as const, faceExtruder: undefined, paintTrees: undefined }))]);
     const materials = slots.length ? slots.map((s) => ({ name: names[s - 1] || `Filament ${s}`, color: colours[s - 1] ?? DEFAULT_SLOT_COLOURS[(s - 1) % DEFAULT_SLOT_COLOURS.length] })) : undefined;
     const firstID = materials ? Manifold.reserveIDs(materials.length) : 0;
     const faceCounts = new Array<number>(slots.length).fill(0);
@@ -82,9 +152,9 @@ export async function loadModel(name: string, data: ArrayBuffer | Uint8Array, op
     for (const p of printed) {
       const n = p.mesh.triangles.length / 3;
       triangles += n;
-      if (p.kind === 'negative') { holes.push(await solidOf(p.mesh, opts, repaired)); continue; }
+      if (p.kind === 'negative') { holes.push(await solidOf(transformMesh(p.local, xfOf(p)), opts, repaired)); continue; }
       let tags: Parameters<typeof solidOf>[3];
-      let mesh = p.mesh;
+      let mesh = transformMesh(p.local, xfOf(p));
       if (materials) {
         const own = slots.indexOf(p.extruder ?? 1);
         let faceMaterial = new Uint8Array(n).fill(own);
@@ -99,9 +169,11 @@ export async function loadModel(name: string, data: ArrayBuffer | Uint8Array, op
             trees.set(t, c);
           }
           const baked = bakePaint(p.local, faceMaterial, trees);
-          mesh = transformMesh(baked.mesh, p.transform);
+          mesh = transformMesh(baked.mesh, xfOf(p));
           faceMaterial = baked.faceMaterial;
         }
+        const mods = colouring.filter((m) => m.group === p.group);
+        if (mods.length) modifierColours(mesh, faceMaterial, p.paintTrees?.size ? undefined : p.faceExtruder, mods.map((m) => ({ mesh: transformMesh(m.local, xfOf(m)), material: slots.indexOf(m.extruder!) })));
         // weigh by area, so paint split into many small faces does not outvote the part's own colour
         const P = mesh.positions, T = mesh.triangles;
         for (let t = 0; t < faceMaterial.length; t++) {
@@ -119,12 +191,6 @@ export async function loadModel(name: string, data: ArrayBuffer | Uint8Array, op
     const fallback = materials ? faceCounts.indexOf(Math.max(...faceCounts)) : undefined;
     return { solid, parts: solids.length, triangles, repaired: repaired.parts ? repaired : undefined, materials, firstID: materials ? firstID : undefined, fallback };
   }
-  let mesh: IndexedMesh;
-  if (ext === '.obj') mesh = parseObj(new TextDecoder().decode(data instanceof Uint8Array ? data : new Uint8Array(data)));
-  else if (ext === '.stl') mesh = parseStl(data);
-  else throw new Error(`unsupported model format ${ext || name}; use STL, OBJ or 3MF`);
-  const solid = await solidOf(mesh, opts, repaired);
-  return { solid, parts: 1, triangles: mesh.triangles.length / 3, repaired: repaired.parts ? repaired : undefined };
 }
 
 /**

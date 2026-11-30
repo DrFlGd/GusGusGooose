@@ -728,6 +728,14 @@ export interface WrapOptions extends GarmentOptions {
   liner?: number;
   /** passes of mesh smoothing on the model before it is stretched (0 = none): takes out fine surface texture, which a tall model squashed onto the body would otherwise show as crumple */
   smoothModel?: number;
+  /**
+   * keep the model's own proportions at this scale instead of stretching it from hem to neck: the top of its
+   * body part (`collarTop`, mm above its bottom; default: the highest point within the body's radius, so a
+   * raised arm does not count) lands at `neck`, and `hem` follows from its height. For outfits made for
+   * another goose, which only need re-seating on this one.
+   */
+  proportional?: number;
+  collarTop?: number;
   /** the model's material runs (from loadModel), carried through the wrap into result.faceMaterial; faces the wrap makes take `fallback` */
   tags?: { firstID: number; count: number; fallback?: number };
 }
@@ -874,6 +882,19 @@ export function floorHeight(garment: ManifoldT): number {
   return last;
 }
 
+/** The top of a garment's body part, mm above its bottom: its highest point within the body's radius (a third of the way up). */
+export function collarTopOf(garment: ManifoldT, cx: number, cy: number): number {
+  const bb = garment.boundingBox();
+  const rs: number[] = [];
+  for (const p of garment.slice(bb.min[2] + 0.33 * (bb.max[2] - bb.min[2])).toPolygons() as [number, number][][]) for (const v of p) rs.push(Math.hypot(v[0] - cx, v[1] - cy));
+  rs.sort((a, b) => a - b);
+  const rBody = rs.length ? rs[Math.floor(rs.length * 0.9)] : Infinity;
+  const P = fromManifold(garment).positions;
+  let top = bb.min[2];
+  for (let i = 0; i < P.length; i += 3) if (Math.hypot(P[i] - cx, P[i + 1] - cy) <= rBody) top = Math.max(top, P[i + 2]);
+  return top - bb.min[2];
+}
+
 /**
  * Stretches an imported garment (its own frame: hem at z = 0, +Z up, roughly
  * centred on its axis) over the goose between hem and neck, then hollows it
@@ -882,15 +903,18 @@ export function floorHeight(garment: ManifoldT): number {
 export async function wrapGarment(garment: ManifoldT, goose: ManifoldT, opts: Partial<WrapOptions> = {}): Promise<GarmentResult & { mode: 'shell' | 'solid' }> {
   const o = { ...DEFAULT_GARMENT, mode: 'auto' as const, keepTop: 0, floor: 'auto' as const, ...opts };
   const { Manifold } = await manifold();
-  const cav = cavityProfile(goose, o);
-  const { inner, front, shear } = cav;
   const warnings: string[] = [];
-  // the garment faces -y in its own frame; turn it so that lands on the goose's front
-  const turn = front + Math.PI / 2 + ((o.garmentTurn ?? 0) * Math.PI) / 180;
   // pen pots and vases have a closed bottom: cut it off so the garment is open at the hem; then keep only the chosen band
   const trimmed = trimGarment(garment, o, warnings);
   garment = trimmed.garment;
   const { bb, gcx, gcy } = trimmed;
+  const prop = o.proportional && o.proportional > 0 ? o.proportional : 0;
+  const collar = prop ? (o.collarTop ?? collarTopOf(garment, gcx, gcy)) : 0;
+  if (prop) o.hem = Math.max(1, o.neck - collar * prop);
+  const cav = cavityProfile(goose, o);
+  const { inner, front, shear } = cav;
+  // the garment faces -y in its own frame; turn it so that lands on the goose's front
+  const turn = front + Math.PI / 2 + ((o.garmentTurn ?? 0) * Math.PI) / 180;
   // split long edges first, or the straight triangles of a coarse part (sleeves, collars, floors on an otherwise fine model)
   // would cut through the goose's curves and kink once their corners are mapped; fine parts are left as they are
   const maxEdge = Math.min(3, Math.max(1, (bb.max[2] - bb.min[2]) / 50));
@@ -964,10 +988,11 @@ export async function wrapGarment(garment: ManifoldT, goose: ManifoldT, opts: Pa
   for (const row of inner.r) for (const v of row) { meanInner += v; cnt++; }
   meanInner /= cnt || 1;
   const meanOuter = garmentMeanRadius(garment, gcx, gcy);
-  const widthScale = meanOuter > 0 ? meanInner / meanOuter : 1;
+  const widthScale = prop || (meanOuter > 0 ? meanInner / meanOuter : 1);
   const keepTop = Math.min(o.keepTop ?? 0, gh);
   const keptHeight = Math.min(keepTop * widthScale, 0.8 * (o.neck - o.hem));
   const zOf = (uu: number) => {
+    if (prop) return o.neck - (collar - uu * gh) * prop;
     const fromTop = (1 - uu) * gh; // mm below the garment's top edge, in its own frame
     if (keepTop <= 0 || fromTop <= keepTop) return o.neck - fromTop * (keepTop > 0 ? keptHeight / keepTop : (o.neck - o.hem) / gh);
     return o.neck - keptHeight - ((fromTop - keepTop) / Math.max(1e-6, gh - keepTop)) * (o.neck - o.hem - keptHeight);
@@ -980,8 +1005,66 @@ export async function wrapGarment(garment: ManifoldT, goose: ManifoldT, opts: Pa
     const row = (b: number) => table[b * N + i0] * (1 - fa) + table[b * N + i1] * fa;
     return row(b0) * (1 - fb) + row(b1) * fb;
   };
+  // proportional: a smooth warp. The model keeps its shape at the given scale and is moved out (or in) by how far its
+  // inside, scaled, is from where this goose needs it, smoothed round and up the body so sleeves and folds move with the
+  // wall they hang on instead of being re-seated piece by piece (which streaks wherever the inside jumps)
+  let warp: Float32Array | null = null;
+  if (prop) {
+    let w = new Float32Array(N * bands);
+    const collarBand = Math.min(bands - 1, Math.max(0, Math.floor((collar / gh) * bands - 0.5)));
+    for (let b = 0; b < bands; b++) {
+      const bb2 = Math.min(b, collarBand); // above the collar (a raised arm) the collar's warp carries on
+      const uu = (bb2 + 0.5) / bands;
+      for (let i = 0; i < N; i++) {
+        const th = ((i + 0.5) / N) * Math.PI * 2;
+        w[b * N + i] = sampleInner(th, zOf(uu)) + 0.3 + liner - prop * rmin[bb2 * N + i];
+      }
+    }
+    // a running median round each band takes out bins whose inside is a sleeve or a fold, then a blur smooths it
+    const med = (row: Float32Array, w: number) => Float32Array.from(row, (_, i) => {
+      const win: number[] = [];
+      for (let k = -w; k <= w; k++) win.push(row[(i + k + N) % N]);
+      return win.sort((x, y) => x - y)[w];
+    });
+    for (let b = 0; b < bands; b++) w.set(med(w.subarray(b * N, (b + 1) * N), Math.round(N / 24)), b * N);
+    // then the largest over the blur's reach, so blurring never pulls the wall in where the body needs it (the tail)
+    {
+      const ma = Math.round(N / 24), mb = 2;
+      const grown = new Float32Array(w.length);
+      for (let b = 0; b < bands; b++) for (let i = 0; i < N; i++) {
+        let m = -Infinity;
+        for (let db = -mb; db <= mb; db++) {
+          const b2 = Math.min(bands - 1, Math.max(0, b + db));
+          for (let k = -ma; k <= ma; k++) m = Math.max(m, w[b2 * N + ((i + k + N) % N)]);
+        }
+        grown[b * N + i] = m;
+      }
+      w = grown;
+    }
+    const wa = Math.round(N / 24), wb = 2;
+    for (let pass = 0; pass < 3; pass++) {
+      const next = new Float32Array(w.length);
+      for (let b = 0; b < bands; b++) for (let i = 0; i < N; i++) {
+        let sum = 0, cnt = 0;
+        for (let db = -wb; db <= wb; db++) {
+          const bb3 = Math.min(bands - 1, Math.max(0, b + db));
+          for (let k = -wa; k <= wa; k++) { sum += w[bb3 * N + ((i + k + N) % N)]; cnt++; }
+        }
+        next[b * N + i] = sum / cnt;
+      }
+      w = next;
+    }
+    warp = w;
+  }
   const positions = new Float32Array(g.positions.length);
   for (let v = 0; v < nv; v++) {
+    if (warp) {
+      const r = Math.max(0, rad[v] * prop + ref(warp, theta[v], u[v]));
+      positions[v * 3] = inner.cx + r * Math.cos(theta[v]);
+      positions[v * 3 + 1] = inner.cy + r * Math.sin(theta[v]);
+      positions[v * 3 + 2] = zOf(u[v]);
+      continue;
+    }
     const d = mode === 'shell' ? rad[v] - ref(rmin, theta[v], u[v]) : o.thickness + rad[v] - ref(rmax, theta[v], u[v]);
     const z = zOf(u[v]);
     // 0.3 mm margin keeps the garment's inside clear of the carving solid, so the cut leaves no slivers or holes

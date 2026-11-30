@@ -8,7 +8,7 @@ import { faceAdjacency, faceNormals, floodRegion, facesUnderMask, insidePolygon 
 
 const IDENTITY = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0] as unknown as Part['transform'];
 const part = (name: string, mesh: ReturnType<typeof fromManifold>, extruder: number, color?: string): Part =>
-  ({ name, kind: 'normal', mesh, local: mesh, transform: IDENTITY, group: 'g', extruder, color });
+  ({ name, kind: 'normal', mesh, local: mesh, transform: IDENTITY, objectTransform: IDENTITY, group: 'g', extruder, color });
 
 test('a round channel open at both ends is reported as a tube, not a void', async () => {
   const { Manifold } = await manifold();
