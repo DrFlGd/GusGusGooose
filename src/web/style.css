@@ -297,3 +297,13 @@ button.danger:hover:not(:disabled) { border-color: var(--err); }
 .settings label.check span { font-size: 13px; }
 /* a dialog without a set height sizes to its body (WebKit collapses a flex: 1 body to nothing there) */
 .dialog:not(.wide) .dialog-body { flex: 0 1 auto; }
+
+/* the objects of a file from another goose design */
+.og-list { display: grid; gap: 6px; margin-top: 8px; }
+.og-row { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; align-items: center; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); font-size: 12px; }
+.og-row .og-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.og-row .og-meta { grid-column: 1 / -1; display: flex; align-items: center; gap: 6px; color: var(--muted, #8a929c); }
+.og-row .og-dot { width: 10px; height: 10px; border-radius: 50%; border: 1px solid var(--line); display: inline-block; }
+.og-row .og-actions { grid-column: 1 / -1; display: flex; gap: 6px; }
+.og-row .og-actions select { flex: 1 1 auto; }
+.og-row.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }

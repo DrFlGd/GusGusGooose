@@ -8,7 +8,8 @@ import { TransformControls } from 'three/examples/jsm/controls/TransformControls
 import type { Manifold as ManifoldT } from 'manifold-3d';
 import { parseStl, serializeStl, type IndexedMesh } from '../stl.ts';
 import { DEFAULT_PROFILE, fitAccessory, frameAt, fromManifold, fromManifoldTagged, manifold, placementMatrix, spinToward, standFrame, surfaceUp, toManifold, toManifoldTagged, type FitProfile, type FitResult, type Placement } from '../fit.ts';
-import { loadModel } from '../load-model.ts';
+import { loadModel, loadProject, objectsOf, type ObjectInfo } from '../load-model.ts';
+import { adaptPressOn, garmentFrontTurn, guessKind, ITEM_KINDS, wingMagnetPockets, type ItemKind, type PressOnOptions } from '../other-goose.ts';
 import { DEFAULT_PREPARE, holdsMagnet, prepareAccessory, type PrepareOptions, type Side } from '../prepare.ts';
 import { buildFlat, cssColor, DEFAULT_FLAT, svgDesign, type FlatDesign, type FlatOptions } from '../flat.ts';
 import { bounds, type Contour, type RGB } from '../vendor/contour.ts';
@@ -26,7 +27,7 @@ import { expandRuns, type GooseColors } from '../goose-colors.ts';
 import { addMagnetHole } from '../hole.ts';
 import type { MagnetVoid } from '../voids.ts';
 import { write3mf, write3mfBuild, write3mfParts, zipStore, type BuildObject, type Material } from '../threemf-write.ts';
-import { parse3mf, type Part } from '../threemf-parse.ts';
+import { parse3mf, parse3mfProject, type Part, type Project } from '../threemf-parse.ts';
 import { buildSlots, layoutBuild, type SlotsBuild } from '../slots-build.ts';
 import { DEFAULT_SLOTS, type SlotOptions } from '../slots.ts';
 import { characterPaint, layoutCharacter, type CharacterSlotsBuild } from '../desk-character.ts';
@@ -466,15 +467,24 @@ const IMAGE_FILE = /\.(png|jpe?g|gif|webp|bmp|svg)$/i;
 
 let loadSerial = 0;
 /** Loads a model as the accessory; from the Clothing tab (`stay`) it is shown there as the wrap ghost instead of switching tabs. */
-async function loadFile(file: File, stay = false, before?: () => void) {
+async function loadFile(file: File, stay = false, before?: () => void, other?: { object: string }) {
   if (IMAGE_FILE.test(file.name)) return loadFlat(file);
+  if (!other) clearOther(); // a model loaded by hand is not one from another goose design
   if (!before) currentBuild = null; // a model loaded by hand is a new build
   status(`Reading ${file.name}…`);
   let loaded: Awaited<ReturnType<typeof loadModel>>;
   try {
     const voxel = $<HTMLInputElement>('repair-voxel').value;
     const bytes = new Uint8Array(await file.arrayBuffer());
-    loaded = await loadModel(file.name, bytes.slice().buffer, { repair: $<HTMLInputElement>('repair-import').checked, voxel: voxel === '' ? undefined : Number(voxel) });
+    const loadOpts = { repair: $<HTMLInputElement>('repair-import').checked, voxel: voxel === '' ? undefined : Number(voxel) };
+    if (other) {
+      // one object of a file made for another goose, in its own frame (as designed, not as laid on the plate)
+      if (!ogProject || ogFile !== file) { ogProject = await parse3mfProject(bytes.slice().buffer); ogFile = file; }
+      // slicer exports of smooth shapes run to millions of triangles; 0.02 mm takes most away unseen
+      loaded = await loadProject(ogProject, { ...loadOpts, objects: [other.object], objectFrame: true, simplify: 0.02 });
+    } else {
+      loaded = await loadModel(file.name, bytes.slice().buffer, loadOpts);
+    }
     rawModel = loaded.solid;
     rawName = file.name;
     sourceFile = { name: file.name, bytes };
@@ -518,6 +528,7 @@ $<HTMLInputElement>('cloth-file').onchange = (e) => {
 /** Forgets the loaded model and any fitted part or garment, back to the bare goose, so another model can be started from scratch. */
 function clearModel() {
   clearFitted();
+  clearOther();
   garmentKind = null;
   currentBuild = null;
   updateLibraryButtons();
@@ -576,7 +587,8 @@ async function applyPrepare() {
   const fillDepth = Number($<HTMLInputElement>('prep-fill').value);
   prep.fill = fillDepth > 0 ? fillDepth : undefined;
   // the puck: always, never, or when the model on its own has no room for the pocket at the magnet; under the model or behind it
-  const puckMode = activePoint === 'neck' ? 'never' : $<HTMLSelectElement>('prep-puck').value;
+  // outfits and press-ons from another goose design are fitted whole, with no puck
+  const puckMode = activePoint === 'neck' || (otherKind() && otherKind() !== 'hat') ? 'never' : $<HTMLSelectElement>('prep-puck').value;
   const magnet = magnetSize();
   const attach = $<HTMLSelectElement>('prep-puck-attach').value as 'under' | 'behind';
   const puck = { diameter: Number($<HTMLInputElement>('prep-puck-d').value) || magnet.diameter + 4, height: Number($<HTMLInputElement>('prep-puck-h').value) || magnet.puckHeight, at: puckAt, attach };
@@ -1921,6 +1933,8 @@ function garmentOptions(): Partial<WrapOptions> {
     garmentBand: [num('wrap-band-lo'), $<HTMLInputElement>('wrap-band-hi').value === '' ? Infinity : num('wrap-band-hi')],
     garmentCrop: [num('wrap-crop-l'), num('wrap-crop-r'), num('wrap-crop-f'), num('wrap-crop-b')],
     tags: modelTags ?? undefined,
+    // an outfit made for another goose keeps its own shape at the chosen scale, its collar at the neck
+    ...(otherKind() === 'slip-over' || otherKind() === 'clip-on' ? { proportional: boxNumber('og-scale') || 0.9, floor: 0, split: 'none' as const, formFit: otherKind() === 'clip-on' } : {}),
   };
 }
 
@@ -1970,26 +1984,44 @@ function updateGuides() {
 }
 for (const id of ['cloth-hem', 'cloth-neck']) $<HTMLInputElement>(id).oninput = updateGuides;
 
-async function makeGarment(kind: 'shirt' | 'wrap') {
+type GarmentKind = 'shirt' | 'wrap' | 'press-on';
+async function makeGarment(kind: GarmentKind) {
   const o = garmentOptions();
-  if (o.neck! <= o.hem!) { status('The neck must be above the hem.'); return; }
-  if (kind === 'wrap' && !accessoryManifold) { status('Load a garment model on the Accessory tab first.'); return; }
-  status(kind === 'shirt' ? 'Building the shirt…' : 'Wrapping the model over the body…');
+  const og = otherKind();
+  if (kind !== 'press-on' && !o.proportional && o.neck! <= o.hem!) { status('The neck must be above the hem.'); return; }
+  if (kind !== 'shirt' && !accessoryManifold) { status('Load a garment model on the Accessory tab first.'); return; }
+  status(kind === 'shirt' ? 'Building the shirt…' : kind === 'press-on' ? 'Fitting the press-on to the goose…' : 'Wrapping the model over the body…');
   $<HTMLButtonElement>('make-shirt').disabled = true;
   $<HTMLButtonElement>('wrap-garment').disabled = true;
   await new Promise((r) => setTimeout(r, 20));
   try {
     const t0 = performance.now();
-    const g = kind === 'shirt' ? await contourGarment(gooseManifold, o) : await wrapGarment(accessoryManifold!, gooseManifold, o);
+    const g: { mesh: IndexedMesh; faceMaterial?: Uint8Array; solid: ManifoldT; warnings: string[]; parts?: ManifoldT[] } = kind === 'shirt' ? await contourGarment(gooseManifold, o)
+      : kind === 'press-on' ? await pressOnGarment()
+      : await wrapGarment(accessoryManifold!, gooseManifold, o);
+    if (og === 'clip-on' && kind === 'wrap') {
+      // clip-on shirts: a pocket over each wing magnet the shirt reaches
+      g.warnings = g.warnings.filter((w) => !w.startsWith('a form-fitting garment'));
+      const dia = boxNumber('og-wing-dia'), thick = boxNumber('og-wing-thick');
+      if (dia > 0 && thick > 0) {
+        const mp = await wingMagnetPockets(g.solid, profile.points, { goose: gooseManifold, magnet: { diameter: dia, thickness: thick } });
+        g.solid = mp.solid;
+        const out = modelTags ? fromManifoldTagged(g.solid, modelTags.firstID, modelTags.count, modelTags.fallback) : { mesh: fromManifold(g.solid), faceMaterial: undefined };
+        g.mesh = out.mesh; g.faceMaterial = out.faceMaterial;
+        const names = (l: string[]) => l.map((n) => n.replace('_', ' ')).join(' and ');
+        if (mp.placed.length) g.warnings.push(`${dia} × ${thick} mm magnet pocket${mp.placed.length > 1 ? 's' : ''} over the ${names(mp.placed)} magnet${mp.placed.length > 1 ? 's' : ''}${mp.bossed.length ? ` (on a boss reaching in from the shirt at the ${names(mp.bossed)})` : ''}${mp.padded.length ? `, with a pad outside at the ${names(mp.padded)}` : ''}`);
+        if (mp.missed.length) g.warnings.push(`the shirt does not reach the ${names(mp.missed)} magnet`);
+      }
+    }
     clearFitted();
     showFitted(g.mesh, g.faceMaterial);
     garmentParts = g.parts && g.parts.length > 1 ? g.parts.map((p) => fromManifold(p)) : null;
     garmentKind = kind;
-    garmentName = kind === 'shirt' ? `shirt.${o.hem}-${o.neck}` : `${rawName.replace(/\.[^.]+$/, '')}.wrapped`;
+    garmentName = kind === 'shirt' ? `shirt.${o.hem}-${o.neck}` : `${($<HTMLInputElement>('og-name').value || rawName).replace(/\.[^.]+$/, '')}.${og ? 'fitted' : 'wrapped'}`;
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
     $('cloth-result').textContent = `Done in ${secs} s: ${g.solid.volume().toFixed(0)} mm³, ${(g.mesh.triangles.length / 3).toLocaleString()} faces. ${g.warnings.join('; ')}`;
     updateExports();
-    status('Garment ready. Export it on the right, or paint it on the Paint tab.');
+    status(`${kind === 'press-on' ? 'Press-on' : 'Garment'} ready. Export it on the right, or paint it on the Paint tab.`);
   } catch (err) {
     status(`Failed: ${(err as Error).message}`);
   } finally {
@@ -1999,10 +2031,160 @@ async function makeGarment(kind: 'shirt' | 'wrap') {
 }
 let garmentName = 'shirt';
 /** what the garment shown was made as, for saving it */
-let garmentKind: 'shirt' | 'wrap' | null = null;
+let garmentKind: GarmentKind | null = null;
 let garmentParts: IndexedMesh[] | null = null;
 $('make-shirt').onclick = () => { makeGarment('shirt'); };
 $('wrap-garment').onclick = () => { makeGarment('wrap'); };
+
+
+// ---------- items made for another goose design ----------
+// A 3MF from another desk goose design holds several objects (a robe, a hat, a cigar…). Each is listed with a guess at
+// what it is; Use loads that object alone, in its own frame, and fits it the way its kind needs: a hat goes through the
+// accessory steps on the head, a press-on is carved to the goose's front, outfits are re-seated on the body.
+let ogFile: File | null = null;
+let ogProject: Project | null = null;
+let ogGuesses = new Map<string, ItemKind | 'skip'>();
+/** what the loaded model is, when it came from another goose design */
+const otherKind = (): ItemKind | '' => ($<HTMLInputElement>('og-object').value ? ($<HTMLInputElement>('og-kind').value as ItemKind) : '');
+function clearOther() {
+  for (const id of ['og-object', 'og-kind', 'og-name']) $<HTMLInputElement>(id).value = '';
+  $('og-cloth').classList.add('hidden');
+  for (const row of document.querySelectorAll('.og-row')) row.classList.remove('active');
+}
+
+/** The press-on, fitted: its own options from the Clothing tab. */
+async function pressOnGarment() {
+  const num = (id: string, d = 0) => { const v = $<HTMLInputElement>(id).value; return v === '' || !Number.isFinite(Number(v)) ? d : Number(v); };
+  const scale = $<HTMLInputElement>('og-press-scale').value;
+  const dia = num('og-head-dia'), thick = num('og-head-thick');
+  const opts: PressOnOptions = {
+    scale: scale === '' ? undefined : Number(scale),
+    flip: $<HTMLInputElement>('og-press-flip').checked,
+    spin: num('og-press-spin'),
+    shift: [num('og-press-dx'), num('og-press-dy'), num('og-press-dz')],
+    clearance: num('og-press-clear', 0.4),
+    fillOld: $<HTMLInputElement>('og-press-fill').checked,
+    magnet: dia > 0 && thick > 0 ? { diameter: dia, thickness: thick } : null,
+  };
+  const r = await adaptPressOn(rawModel!, gooseManifold, gooseMesh!, profile.points, opts);
+  if (scale === '') $<HTMLInputElement>('og-press-scale').placeholder = `auto (${r.scale.toFixed(3)})`;
+  const out = modelTags ? fromManifoldTagged(r.solid, modelTags.firstID, modelTags.count, modelTags.fallback) : { mesh: fromManifold(r.solid), faceMaterial: undefined };
+  return { mesh: out.mesh, faceMaterial: out.faceMaterial, solid: r.solid, warnings: [...r.notes, ...r.warnings] };
+}
+
+const kindLabel = (k: string) => ITEM_KINDS.find((x) => x.id === k)?.label ?? k;
+function renderOtherList(objects: ObjectInfo[]) {
+  const list = $('og-list');
+  list.innerHTML = '';
+  for (const ob of objects) {
+    const row = document.createElement('div');
+    row.className = 'og-row';
+    row.dataset.id = ob.id;
+    const name = document.createElement('span');
+    name.className = 'og-name';
+    name.textContent = ob.name;
+    name.title = ob.name;
+    const meta = document.createElement('span');
+    meta.className = 'og-meta';
+    for (const c of ob.colours.slice(0, 8)) { const d = document.createElement('i'); d.className = 'og-dot'; d.style.background = c; meta.appendChild(d); }
+    meta.append(` ${ob.size.map((v) => v.toFixed(0)).join(' × ')} mm`);
+    const actions = document.createElement('span');
+    actions.className = 'og-actions';
+    const sel = document.createElement('select');
+    sel.id = `og-type-${ob.id}`;
+    for (const k of ITEM_KINDS) { const o = document.createElement('option'); o.value = k.id; o.textContent = k.label; sel.appendChild(o); }
+    sel.value = ogGuesses.get(ob.id) ?? 'skip';
+    const use = document.createElement('button');
+    use.textContent = 'Use';
+    use.onclick = () => { if (sel.value !== 'skip') void useOther(ob, sel.value as ItemKind); else status(`${ob.name} is left out; pick a type to use it.`); };
+    actions.append(sel, use);
+    row.append(name, document.createElement('span'), meta, actions);
+    list.appendChild(row);
+  }
+}
+
+$<HTMLInputElement>('og-file').onchange = async (e) => {
+  const file = (e.target as HTMLInputElement).files?.[0];
+  if (!file) return;
+  if (!profile.points.beak || !profile.points.head) { status(`Items from another goose design are fitted to the goose; switch the character to the goose first.`); return; }
+  status(`Reading ${file.name}…`);
+  try {
+    ogProject = await parse3mfProject(await file.arrayBuffer());
+    ogFile = file;
+    ogGuesses = new Map();
+    const objects = objectsOf(ogProject);
+    renderOtherList(objects);
+    $('og-info').textContent = `${file.name}: ${objects.length} object${objects.length === 1 ? '' : 's'}. Working out what each one is…`;
+    // the guesses need each object as a solid; a quick look, simplified
+    for (const ob of objects) {
+      try {
+        const m = await loadProject(ogProject, { objects: [ob.id], objectFrame: true, simplify: 0.05, repair: false });
+        ogGuesses.set(ob.id, guessKind(m.solid));
+        m.solid.delete(); // the wasm heap is not collected: big files would run it out
+      } catch { ogGuesses.set(ob.id, 'skip'); }
+      const sel = document.getElementById(`og-type-${ob.id}`) as HTMLSelectElement | null;
+      if (sel) sel.value = ogGuesses.get(ob.id)!;
+    }
+    const counts = ITEM_KINDS.map((k) => [k.label, objects.filter((o) => ogGuesses.get(o.id) === k.id).length] as const).filter(([, n]) => n).map(([l, n]) => `${n} ${l.toLowerCase()}`);
+    $('og-info').textContent = `${file.name}: ${objects.length} object${objects.length === 1 ? '' : 's'} (${counts.join(', ')}). Check each type, then Use one.`;
+    status(`${file.name} read. Pick an object's type and Use it.`);
+  } catch (err) {
+    status(`${file.name}: ${(err as Error).message}`);
+  }
+};
+
+/** Loads one object of the other design's file and fits it as `kind`. */
+async function useOther(ob: ObjectInfo, kind: ItemKind) {
+  if (!ogFile) return;
+  currentBuild = null;
+  const cloth = kind !== 'hat';
+  if (cloth) setTab('clothing');
+  const prepFor = () => {
+    $<HTMLInputElement>('og-object').value = ob.id;
+    $<HTMLInputElement>('og-kind').value = kind;
+    $<HTMLInputElement>('og-name').value = ob.name;
+    $<HTMLSelectElement>('prep-down').value = '-z';
+    $<HTMLInputElement>('prep-width').value = '';
+    $<HTMLSelectElement>('prep-centre').value = 'bbox';
+    $<HTMLInputElement>('prep-plug-d').value = '0';
+    $<HTMLInputElement>('prep-scale').value = kind === 'hat' ? String(boxNumber('og-scale') || 0.9) : '1';
+    // a hat: the crown's hollow filled so the magnet has material, on the head
+    $<HTMLInputElement>('prep-fill').value = kind === 'hat' ? '8' : '0';
+    if (kind === 'hat' && profile.points.head) { activePoint = 'head'; restorePosition(); renderPoints(); }
+    if (kind === 'press-on') {
+      $<HTMLInputElement>('og-press-scale').value = '';
+      for (const id of ['og-press-dx', 'og-press-dy', 'og-press-dz', 'og-press-spin']) $<HTMLInputElement>(id).value = '0';
+      $<HTMLInputElement>('og-press-flip').checked = false;
+    }
+    $<HTMLInputElement>('cloth-form-fit').checked = kind === 'clip-on';
+    $<HTMLSelectElement>('cloth-split').value = 'none';
+  };
+  status(`Loading ${ob.name}…`);
+  await loadFile(ogFile, cloth, prepFor, { object: ob.id });
+  if (!rawModel) return;
+  for (const row of document.querySelectorAll<HTMLElement>('.og-row')) row.classList.toggle('active', row.dataset.id === ob.id);
+  showOtherCloth();
+  if (kind === 'hat') { setTab('accessory'); status(`${ob.name} is on the head at ×${boxNumber('og-scale') || 0.9} with its crown filled for the magnet. Place it, then Fit.`); return; }
+  if (kind !== 'press-on') {
+    $<HTMLInputElement>('wrap-turn').value = String(garmentFrontTurn(accessoryManifold!));
+    syncSlider('wrap-turn');
+  }
+  await makeGarment(kind === 'press-on' ? 'press-on' : 'wrap');
+}
+
+/** The Clothing tab's panel for an item from another design: what it is, and the press-on's own controls. */
+function showOtherCloth() {
+  const kind = otherKind();
+  $('og-cloth').classList.toggle('hidden', !kind || kind === 'hat');
+  $('og-press-controls').classList.toggle('hidden', kind !== 'press-on');
+  const what: Record<string, string> = {
+    'press-on': 'A face press-on: the other goose\'s hollow is filled, this goose is carved out of the back the way it is pushed on, the beak hole is cut to this beak and a magnet pocket sits over the head magnet.',
+    'slip-over': 'A slip-over outfit: re-seated on this body at its own proportions (scale under Sizes on the Accessory tab), collar at the neck height, hollowed so it slides on over the head.',
+    'clip-on': 'A clip-on shirt: re-seated at its own proportions, hugging the body so it clips on, with pockets over the wing magnets it reaches.',
+  };
+  $('og-cloth-info').textContent = kind ? `${$<HTMLInputElement>('og-name').value}, ${kindLabel(kind).toLowerCase()}. ${what[kind] ?? ''}` : '';
+}
+$('og-refit').onclick = () => { void makeGarment(otherKind() === 'press-on' ? 'press-on' : 'wrap'); };
 
 // ---------- magnet hole tool ----------
 $<HTMLSelectElement>('hole-mode').onchange = (e) => {
@@ -2277,7 +2459,7 @@ interface SavedState {
   flatMountAt?: [number, number];
   flatImageSettings?: Partial<ImageSettings>;
   palette: Material[];
-  garment: 'shirt' | 'wrap' | null;
+  garment: GarmentKind | null;
   fitted: boolean;
   tab: string;
   camera: { position: number[]; target: number[] };
@@ -2477,13 +2659,14 @@ async function openBuild(meta: BuildMeta) {
     if (src) {
       const file = new File([src as BlobPart], meta.sourceName || srcName!.slice(7));
       if (meta.kind === 'picture') await loadFlat(file, { settings: st.flatImageSettings ?? {}, before });
-      else await loadFile(file, !!st.garment, before);
+      else await loadFile(file, !!st.garment, before, st.inputs['og-object'] ? { object: String(st.inputs['og-object']) } : undefined);
       if (!rawModel && !flatDesign) throw new Error('its model could not be loaded again');
     } else {
       applySaved(st);
     }
     setPalette(st.palette);
     let note = '';
+    showOtherCloth();
     if (st.garment) await makeGarment(st.garment);
     else if (st.fitted) await runFit();
     if (part && paint) note = restorePaint(part);

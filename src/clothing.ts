@@ -853,8 +853,11 @@ export function wrapFrame(garment: ManifoldT, cav: Cavity, opts: Partial<WrapOpt
   for (const row of cav.inner.r) for (const v of row) { meanInner += v; cnt++; }
   meanInner /= cnt || 1;
   const meanOuter = garmentMeanRadius(garment, gcx, gcy);
-  const widthScale = meanOuter > 0 ? meanInner / meanOuter : 1;
-  const heightScale = (o.neck - o.hem) / Math.max(1e-6, bb.max[2] - bb.min[2]);
+  const prop = o.proportional && o.proportional > 0 ? o.proportional : 0;
+  // proportional: the model at its own shape and the given scale, its collar at the neck
+  if (prop) o.hem = o.neck - (o.collarTop ?? collarTopOf(trimGarment(garment, o, []).garment, gcx, gcy)) * prop;
+  const widthScale = prop || (meanOuter > 0 ? meanInner / meanOuter : 1);
+  const heightScale = prop || (o.neck - o.hem) / Math.max(1e-6, bb.max[2] - bb.min[2]);
   const c = Math.cos(turn), sn = Math.sin(turn), w = widthScale, h = heightScale, { sx, sy, z0 } = cav.shear;
   // M = Shear · T(cx, cy, hem) · S(w, w, h) · Rz(turn) · T(-gcx, -gcy, -gz0), column-major
   const [cx, cy] = cav.centre;

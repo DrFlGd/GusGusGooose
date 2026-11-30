@@ -51,23 +51,34 @@ const norm = (a: V3): V3 => mul(a, 1 / (Math.hypot(...a) || 1));
 export function guessKind(solid: ManifoldT): ItemKind | 'skip' {
   const bb = solid.boundingBox();
   const size = [0, 1, 2].map((k) => bb.max[k] - bb.min[k]);
-  const big = Math.max(...size), small = Math.min(...size);
+  const sorted = [...size].sort((x, y) => x - y);
+  const big = sorted[2], small = sorted[0];
   if (big < 35) return 'skip';
-  // a plaque: much thinner than it is tall, with the beak hole through it
+  // a plaque: broad and much thinner than it is tall, with the beak hole through it
   const thin = size.indexOf(small);
-  if (small < 0.4 * big && throughHoles(solid, thin).length && size.filter((s) => s > 0.6 * big).length >= 1) return 'press-on';
-  // upright things: what the sections look like low, in the middle and near the top
+  if (small < 0.4 * big && sorted[1] > 0.45 * big && throughHoles(solid, thin).length) return 'press-on';
+  // the rest are shells round the body or head: most of their hull is empty
+  if (size[2] < 0.3 * big) return 'skip'; // laid flat: loose pieces on a plate
+  const hullVol = solid.hull().volume();
+  if (!hullVol || solid.volume() > 0.5 * hullVol) return 'skip';
   const h = size[2];
   const at = (f: number) => {
     const cs = solid.slice(bb.min[2] + f * h);
     const hull = cs.hull().area();
-    return { fill: hull ? cs.area() / hull : 0, pieces: cs.toPolygons().length, cs };
+    return { fill: hull ? cs.area() / hull : 0, hull, pieces: cs.toPolygons().length, cs };
   };
-  const mid = at(0.5), top = at(0.9);
+  const mid = at(0.5), low = at(0.15);
+  const footprint = size[0] * size[1];
   const ring = (s: { cs: CrossSectionT }) => (s.cs.toPolygons() as [number, number][][]).some((p) => signedArea(p) < 0);
-  if (ring(mid)) return top.fill > 0.75 && !ring(top) ? 'hat' : 'slip-over';
-  if (mid.fill < 0.6) return 'clip-on';
-  return top.fill > 0.75 ? 'hat' : 'skip';
+  const open = throughHoles(solid, 2).some((x) => x.area > 0.05 * footprint);
+  // open right through from bottom to top, round the body: an outfit
+  if (open && ring(mid)) return 'slip-over';
+  // closed on top and open underneath: a hat
+  // (a hat's flaps or a brim can break the ring low down; somewhere above the middle it goes all the way round the head)
+  if (!open && [0.15, 0.5, 0.6, 0.7, 0.8].some((f) => ring(at(f)))) return 'hat';
+  // a sheet curving round the front: one piece across most of the width, its middle empty
+  if (mid.fill < 0.6 && mid.pieces <= 2 && mid.hull > 0.3 * footprint) return 'clip-on';
+  return 'skip';
 }
 
 function signedArea(p: [number, number][]): number {

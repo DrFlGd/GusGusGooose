@@ -49,6 +49,8 @@ export interface LoadOptions {
   objects?: string[];
   /** 3MF: each object in its own frame (as designed) instead of where the slicer's plate put it (laid down for printing) */
   objectFrame?: boolean;
+  /** simplify parts of more than 300,000 triangles to this tolerance, mm, before joining them (slicer exports run to millions) */
+  simplify?: number;
 }
 
 /** One top-level object of a 3MF, for choosing which to use. */
@@ -140,7 +142,17 @@ export async function loadProject(project: Project, opts: LoadOptions = {}): Pro
     const parts = opts.objects ? project.parts.filter((p) => opts.objects!.includes(p.group)) : project.parts;
     const xfOf = (p: Part): Xf => (opts.objectFrame ? p.objectTransform : p.transform);
     const { Manifold } = await manifold();
-    const printed = parts.filter((p) => p.kind !== 'modifier');
+    // a part listed twice (same mesh, same place) is one part
+    const seen = new Map<IndexedMesh, Set<string>>();
+    const printed = parts.filter((p) => {
+      if (p.kind === 'modifier') return false;
+      const key = p.transform.join(',');
+      const s = seen.get(p.local) ?? new Set<string>();
+      seen.set(p.local, s);
+      if (s.has(key)) return false;
+      s.add(key);
+      return true;
+    });
     const colouring = parts.filter((p) => p.kind === 'modifier' && p.extruder);
     const slots = usedSlots([...printed, ...colouring.map((p) => ({ ...p, kind: 'normal' as const, faceExtruder: undefined, paintTrees: undefined }))]);
     const materials = slots.length ? slots.map((s) => ({ name: names[s - 1] || `Filament ${s}`, color: colours[s - 1] ?? DEFAULT_SLOT_COLOURS[(s - 1) % DEFAULT_SLOT_COLOURS.length] })) : undefined;
@@ -183,7 +195,9 @@ export async function loadProject(project: Project, opts: LoadOptions = {}): Pro
         }
         tags = { faceMaterial, firstID, whole: own };
       }
-      solids.push(await solidOf(mesh, opts, repaired, tags));
+      let solid = await solidOf(mesh, opts, repaired, tags);
+      if (opts.simplify && solid.numTri() > 300_000) { const s2 = solid.simplify(opts.simplify); solid.delete(); solid = s2; }
+      solids.push(solid);
     }
     if (!solids.length) throw new Error('the 3MF has no printable parts');
     let solid = solids.length === 1 ? solids[0] : Manifold.union(solids);

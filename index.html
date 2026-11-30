@@ -73,6 +73,27 @@
           </details>
         </div>
 
+        <div id="og-panel" class="step">
+          <h2><span class="n">1</span>Or from another goose design</h2>
+          <label class="file">
+            <input type="file" id="og-file" accept=".3mf" />
+            <span><b>Choose a 3MF</b> made for another desk goose<br /><span class="muted">face press-ons, hats, slip-over outfits, clip-on shirts</span></span>
+          </label>
+          <p id="og-info" class="small muted">Each object in the file is listed with a guess at what it is. Change the type if the guess is wrong, then Use it: the app fits it to this goose.</p>
+          <div id="og-list" class="og-list"></div>
+          <input type="hidden" id="og-object" value="" />
+          <input type="hidden" id="og-kind" value="" />
+          <input type="hidden" id="og-name" value="" />
+          <details>
+            <summary>Sizes and magnets</summary>
+            <div class="field"><span>Hats and outfits at</span><span class="val"><span class="unit">×</span><input type="number" id="og-scale" min="0.3" max="2" step="0.01" value="0.9" /></span></div>
+            <p class="small muted">The other goose is about a tenth bigger than this one. Press-ons size themselves so their beak hole meets the beak.</p>
+            <div class="field"><span>Press-on head magnet</span><span class="val"><input type="number" id="og-head-dia" min="0" step="0.5" value="10" /><span class="unit">×</span><input type="number" id="og-head-thick" min="0" step="0.5" value="4" /><span class="unit">mm</span></span></div>
+            <div class="field"><span>Clip-on wing magnets</span><span class="val"><input type="number" id="og-wing-dia" min="0" step="0.5" value="10" /><span class="unit">×</span><input type="number" id="og-wing-thick" min="0" step="0.5" value="2" /><span class="unit">mm</span></span></div>
+            <p class="small muted">Discs; 0 leaves the magnets out. A clip-on shirt gets a pocket over each wing magnet it reaches.</p>
+          </details>
+        </div>
+
         <div id="flat-panel" class="step">
           <h2><span class="n">1</span>Or a picture</h2>
           <div id="flat-preview" class="image-preview checker"><div class="image-empty">Drop a picture here<br /><span class="muted small">PNG, JPG, WebP or SVG. Clip art and flat artwork work best.</span></div></div>
@@ -274,6 +295,20 @@
 
       <!-- ============ Clothing ============ -->
       <section id="tab-clothing" class="tab hidden">
+        <div id="og-cloth" class="step hidden">
+          <h2>From another goose design</h2>
+          <p id="og-cloth-info" class="small muted"></p>
+          <div id="og-press-controls">
+            <div class="field"><span>Size</span><span class="val"><span class="unit">×</span><input type="number" id="og-press-scale" min="0.3" max="2" step="0.01" value="" placeholder="auto" /></span></div>
+            <div class="field"><span>Move it</span><span class="val"><span class="unit">side</span><input type="number" id="og-press-dx" step="0.5" value="0" /><span class="unit">up</span><input type="number" id="og-press-dy" step="0.5" value="0" /><span class="unit">out</span><input type="number" id="og-press-dz" step="0.5" value="0" /></span></div>
+            <div class="field"><span>Turn it in its plane</span><span class="val"><input type="number" id="og-press-spin" step="90" value="0" /><span class="unit">°</span></span></div>
+            <label class="check"><input type="checkbox" id="og-press-flip" /> Front and back are the wrong way round</label>
+            <label class="check"><input type="checkbox" id="og-press-fill" checked /> Fill the hollow the other goose left in the back</label>
+            <div class="field"><span>Gap to the goose</span><span class="val"><input type="number" id="og-press-clear" min="0" step="0.05" value="0.4" /><span class="unit">mm</span></span></div>
+          </div>
+          <div class="row"><button id="og-refit" class="primary">Fit again</button></div>
+        </div>
+
         <div class="step">
           <h2><span class="n">1</span>Garment</h2>
           <p class="small muted">A shirt made here, or a loaded model wrapped onto the body. It follows the body between two heights and slips on over the head. No magnets.</p>
