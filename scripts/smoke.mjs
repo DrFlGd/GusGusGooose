@@ -55,7 +55,7 @@ await page.keyboard.type('-');
 const axial = await page.evaluate(() => document.getElementById('pocket-axial').value);
 console.log('1d. floors:', JSON.stringify(floors), '| minus key in a clearance:', axial);
 if (floors.scale !== '0.01' || floors.radial !== '0' || floors.width !== '1' || floors.slide !== '-3' || floors.turn !== '-4' || axial.includes('-')) throw new Error('number boxes let a negative through, or stopped a slide going negative');
-if (floors.unfloored.join() !== 'wrap-dx,wrap-dy') throw new Error(`number boxes without a floor: ${floors.unfloored.join(', ')}`);
+if (floors.unfloored.join() !== 'og-press-dx,og-press-dy,og-press-dz,og-press-spin,og-hood-lift,og-hood-turn,wrap-dx,wrap-dy') throw new Error(`number boxes without a floor: ${floors.unfloored.join(', ')}`);
 
 if (!process.env.SMOKE_FROM) { // SMOKE_FROM=8 skips to the picture, puck and neck steps
 // a puck accessory: 18 mm dia x 8 mm, built here so the test needs no fixture file

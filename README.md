@@ -67,7 +67,7 @@ so the collar is centred on the neck. For a wrap, the loaded model is shown
 where it will land and can be turned, shifted, cropped (a height band and
 the four sides) and lined up before wrapping. Either kind can be split into
 two halves with small disc-magnet pockets along the seams, and a form-fit
-option lets the halves hug the chest and the tail. The
+option lets the halves hug the chest and the tail. Items made for another desk goose design (a 3MF of press-ons, hats and outfits for a goose about a tenth bigger) are loaded from "Or from another goose design" on the Accessory tab: each object in the file is listed with a guess at its type (face press-on, hat, slip-over outfit, hooded outfit, clip-on shirt, or left out), and Use fits that object alone, in its own frame and colours. A hat goes through the usual steps on the head at ×0.9 with its crown filled, turned to face the beak; a press-on has the other goose's hollow filled, is sized so its beak hole meets the beak, its old beak hole filled so the carve cuts one the shape of this beak, carved to this goose the way it is pushed on and given a magnet pocket over the head magnet; outfits keep their own shape at ×0.9 with the collar at the neck height, a slip-over hollowed to slide on and a clip-on hugging the body with pockets over the wing magnets it reaches; a hooded outfit has its hood's ceiling set just over the head, follows the neck's lean and is pushed out wherever it would touch the goose. The
 Magnet hole tab cuts a new hole where you click, open or embedded with the
 pause height reported, and exports the holed goose. The Paint tab (after
 a fit or a garment; with an accessory loaded but not fitted, opening it
@@ -298,6 +298,7 @@ guess is wrong, and add `"polarityOut": "N"` or `"S"` per point once known.
 - `src/neck.ts` the press-fit neck band and the fit of an accessory on it
 - `src/vendor/` image tracing (k-means colours, marching squares) and SVG parsing from Print Factory (MIT)
 - `src/clothing.ts` body profile, contour shirt and garment wrap
+- `src/other-goose.ts` items made for another desk goose design: the type guess, press-ons (old hollow and beak hole filled, this goose carved out along the push, head magnet), hooded outfits, wing magnet pockets for clip-on shirts; `src/inside-mesh.ts` point-in-mesh for slicer modifier colours
 - `src/goose-colors.ts` the goose's per-face filament colours
 - `src/fit.ts` the fitting pipeline on [Manifold](https://github.com/elalish/manifold)
 - `src/cli.ts` `detect`, `fit`, `hole`, `shirt` and `wrap` commands

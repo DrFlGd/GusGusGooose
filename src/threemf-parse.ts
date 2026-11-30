@@ -19,6 +19,10 @@ export interface Part {
   transform: Xf;
   /** id of the top-level build object this part belongs to */
   group: string;
+  /** that object's name in the slicer project, when the file names it */
+  objectName?: string;
+  /** local → the object's own frame (its components' transforms, without where the build plate puts it) */
+  objectTransform: Xf;
   /** 1-based extruder/filament slot from the project settings, when present */
   extruder?: number;
   /** filament colour for that slot (#rrggbb), when the project file has it */
@@ -90,6 +94,7 @@ export function projectFromFiles(files: Map<string, string>): Project {
   // part names and subtypes from the Bambu/Prusa model settings, when present
   const settings = [...files].find(([k]) => k.endsWith('model_settings.config'))?.[1];
   const names = partNames(settings);
+  const objectNames = objectNameMap(settings);
   const objectExtruders = objectExtruderSlots(settings);
   // slot colours: the slicer project's filaments, else the model's own material group (the first one with colours)
   const own = [...groups.values()].find((g) => g.colours.length);
@@ -99,7 +104,7 @@ export function projectFromFiles(files: Map<string, string>): Project {
 
   const parts: Part[] = [];
   let group = '';
-  const visit = (objectId: string, path: string, xf: Xf) => {
+  const visit = (objectId: string, path: string, xf: Xf, objXf: Xf) => {
     const o = objects.get(`${path}#${objectId}`);
     if (!o) throw new Error(`3MF references missing object ${objectId} in ${path}`);
     if (o.mesh) {
@@ -108,12 +113,14 @@ export function projectFromFiles(files: Map<string, string>): Project {
         : meta?.subtype === 'modifier_part' ? 'modifier'
         : o.type === 'other' ? 'negative' : 'normal';
       // a part without its own slot prints in its object's slot; painted parts default to slot 1 like the slicer does
-      const extruder = meta?.extruder ?? objectExtruders.get(group) ?? (o.pindex !== undefined ? o.pindex + 1 : o.paint ? 1 : undefined);
-      parts.push({ name: meta?.name ?? `object ${objectId}`, kind, mesh: transformMesh(o.mesh, xf), local: o.mesh, transform: xf, group, extruder, color: extruder ? colours[extruder - 1] : undefined, faceExtruder: o.paint, paintTrees: o.trees });
+      // a modifier colours only when it names its own slot (one without is there for infill or other settings)
+      const extruder = kind === 'modifier' ? meta?.extruder
+        : meta?.extruder ?? objectExtruders.get(group) ?? (o.pindex !== undefined ? o.pindex + 1 : o.paint ? 1 : undefined);
+      parts.push({ name: meta?.name ?? `object ${objectId}`, kind, mesh: transformMesh(o.mesh, xf), local: o.mesh, transform: xf, group, objectName: objectNames.get(group), objectTransform: objXf, extruder, color: extruder ? colours[extruder - 1] : undefined, faceExtruder: o.paint, paintTrees: o.trees });
     }
-    for (const c of o.components) visit(c.objectId, c.path ?? path, compose(c.transform, xf));
+    for (const c of o.components) visit(c.objectId, c.path ?? path, compose(c.transform, xf), compose(c.transform, objXf));
   };
-  for (const item of buildItems) { group = item.objectId; visit(item.objectId, item.path, item.transform); }
+  for (const item of buildItems) { group = item.objectId; visit(item.objectId, item.path, item.transform, IDENTITY); }
   if (!parts.length) throw new Error(`no printable parts found in the 3MF (root model ${rootModel || 'not found'})`);
   return { parts, colours, names: slotNames };
 }
@@ -235,6 +242,17 @@ function materialGroups(xml: string): Map<string, MaterialGroup> {
 
 /** #rrggbb from a 3MF sRGB colour (#rrggbb or #rrggbbaa), white when missing. */
 const rgb = (s?: string) => (s && /^#[0-9a-fA-F]{6}/.test(s) ? s.slice(0, 7).toLowerCase() : '#ffffff');
+
+/** Each top-level object's name from the model settings (`<object id><metadata key="name">`). */
+function objectNameMap(xml?: string): Map<string, string> {
+  const map = new Map<string, string>();
+  if (!xml) return map;
+  for (const o of xml.matchAll(/<object\s+id="(\d+)"[^>]*>([\s\S]*?)<\/object>/g)) {
+    const name = o[2].split('<part')[0].match(/<metadata key="name" value="([^"]*)"/)?.[1];
+    if (name) map.set(o[1], name);
+  }
+  return map;
+}
 
 /** Each object's own filament slot from the model settings (`<object id><metadata key="extruder">`), which its parts inherit. */
 function objectExtruderSlots(xml?: string): Map<string, number> {
