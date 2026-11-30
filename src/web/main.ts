@@ -9,7 +9,7 @@ import type { Manifold as ManifoldT } from 'manifold-3d';
 import { parseStl, serializeStl, type IndexedMesh } from '../stl.ts';
 import { DEFAULT_PROFILE, fitAccessory, frameAt, fromManifold, fromManifoldTagged, manifold, placementMatrix, spinToward, standFrame, surfaceUp, toManifold, toManifoldTagged, type FitProfile, type FitResult, type Placement } from '../fit.ts';
 import { loadModel, loadProject, objectsOf, type ObjectInfo } from '../load-model.ts';
-import { adaptPressOn, garmentFrontTurn, guessKind, ITEM_KINDS, wingMagnetPockets, type ItemKind, type PressOnOptions } from '../other-goose.ts';
+import { adaptPressOn, fitHood, guessKind, ITEM_KINDS, wingMagnetPockets, type ItemKind, type PressOnOptions } from '../other-goose.ts';
 import { DEFAULT_PREPARE, holdsMagnet, prepareAccessory, type PrepareOptions, type Side } from '../prepare.ts';
 import { buildFlat, cssColor, DEFAULT_FLAT, svgDesign, type FlatDesign, type FlatOptions } from '../flat.ts';
 import { bounds, type Contour, type RGB } from '../vendor/contour.ts';
@@ -586,6 +586,8 @@ async function applyPrepare() {
   prep.plug = pd > 0 && ph > 0 ? { diameter: pd, height: ph } : undefined;
   const fillDepth = Number($<HTMLInputElement>('prep-fill').value);
   prep.fill = fillDepth > 0 ? fillDepth : undefined;
+  // a hat made for the other goose: its inside is that goose's head, so the base goes the fill's depth under the top of it
+  prep.fillFromTop = otherKind() === 'hat';
   // the puck: always, never, or when the model on its own has no room for the pocket at the magnet; under the model or behind it
   // outfits and press-ons from another goose design are fitted whole, with no puck
   const puckMode = activePoint === 'neck' || (otherKind() && otherKind() !== 'hat') ? 'never' : $<HTMLSelectElement>('prep-puck').value;
@@ -593,7 +595,7 @@ async function applyPrepare() {
   const attach = $<HTMLSelectElement>('prep-puck-attach').value as 'under' | 'behind';
   const puck = { diameter: Number($<HTMLInputElement>('prep-puck-d').value) || magnet.diameter + 4, height: Number($<HTMLInputElement>('prep-puck-h').value) || magnet.puckHeight, at: puckAt, attach };
   // the same model prepared the same way (another position with the same mount) needs no second pass
-  const key = JSON.stringify([loadSerial, prep.down, prep.scale, prep.width, prep.centre, prep.plug, prep.fill, puckMode, puck]);
+  const key = JSON.stringify([loadSerial, prep.down, prep.scale, prep.width, prep.centre, prep.plug, prep.fill, prep.fillFromTop, puckMode, puck]);
   if (key === preparedKey && accessoryObject) { updatePreview(); return; }
   if (prep.fill) { status('Filling the hollow underside…'); await new Promise((r) => setTimeout(r, 20)); }
   try {
@@ -1984,13 +1986,13 @@ function updateGuides() {
 }
 for (const id of ['cloth-hem', 'cloth-neck']) $<HTMLInputElement>(id).oninput = updateGuides;
 
-type GarmentKind = 'shirt' | 'wrap' | 'press-on';
+type GarmentKind = 'shirt' | 'wrap' | 'press-on' | 'hood';
 async function makeGarment(kind: GarmentKind) {
   const o = garmentOptions();
   const og = otherKind();
-  if (kind !== 'press-on' && !o.proportional && o.neck! <= o.hem!) { status('The neck must be above the hem.'); return; }
+  if (kind !== 'press-on' && kind !== 'hood' && !o.proportional && o.neck! <= o.hem!) { status('The neck must be above the hem.'); return; }
   if (kind !== 'shirt' && !accessoryManifold) { status('Load a garment model on the Accessory tab first.'); return; }
-  status(kind === 'shirt' ? 'Building the shirt…' : kind === 'press-on' ? 'Fitting the press-on to the goose…' : 'Wrapping the model over the body…');
+  status(kind === 'shirt' ? 'Building the shirt…' : kind === 'press-on' ? 'Fitting the press-on to the goose…' : kind === 'hood' ? 'Fitting the hood over the neck and head…' : 'Wrapping the model over the body…');
   $<HTMLButtonElement>('make-shirt').disabled = true;
   $<HTMLButtonElement>('wrap-garment').disabled = true;
   await new Promise((r) => setTimeout(r, 20));
@@ -1998,6 +2000,7 @@ async function makeGarment(kind: GarmentKind) {
     const t0 = performance.now();
     const g: { mesh: IndexedMesh; faceMaterial?: Uint8Array; solid: ManifoldT; warnings: string[]; parts?: ManifoldT[] } = kind === 'shirt' ? await contourGarment(gooseManifold, o)
       : kind === 'press-on' ? await pressOnGarment()
+      : kind === 'hood' ? await hoodGarment()
       : await wrapGarment(accessoryManifold!, gooseManifold, o);
     if (og === 'clip-on' && kind === 'wrap') {
       // clip-on shirts: a pocket over each wing magnet the shirt reaches
@@ -2050,6 +2053,16 @@ function clearOther() {
   for (const id of ['og-object', 'og-kind', 'og-name']) $<HTMLInputElement>(id).value = '';
   $('og-cloth').classList.add('hidden');
   for (const row of document.querySelectorAll('.og-row')) row.classList.remove('active');
+}
+
+/** The hooded outfit, fitted: its own options from the Clothing tab. */
+async function hoodGarment() {
+  const num = (id: string, d = 0) => { const v = $<HTMLInputElement>(id).value; return v === '' || !Number.isFinite(Number(v)) ? d : Number(v); };
+  const r = await fitHood(rawModel!, gooseManifold, gooseMesh!, profile.points, {
+    scale: num('og-hood-scale', 0.9), lift: num('og-hood-lift'), turn: num('og-hood-turn'), clearance: num('og-hood-clear', 1),
+    tags: modelTags ? { firstID: modelTags.firstID, count: modelTags.count, fallback: modelTags.fallback } : undefined,
+  });
+  return { mesh: r.mesh, faceMaterial: r.faceMaterial, solid: r.solid, warnings: [...r.notes, ...r.warnings] };
 }
 
 /** The press-on, fitted: its own options from the Clothing tab. */
@@ -2150,7 +2163,17 @@ async function useOther(ob: ObjectInfo, kind: ItemKind) {
     $<HTMLInputElement>('prep-scale').value = kind === 'hat' ? String(boxNumber('og-scale') || 0.9) : '1';
     // a hat: the crown's hollow filled so the magnet has material, on the head
     $<HTMLInputElement>('prep-fill').value = kind === 'hat' ? '8' : '0';
-    if (kind === 'hat' && profile.points.head) { activePoint = 'head'; restorePosition(); renderPoints(); }
+    if (kind === 'hat' && profile.points.head) {
+      activePoint = 'head'; restorePosition();
+      // its front is at -y, as the other design models it: turn that to the beak
+      $<HTMLInputElement>('spin').value = String(Math.round(spinToward(profile.points.head.axis, [0, -1], forwardOnGoose())));
+      syncSlider('spin');
+      renderPoints();
+    }
+    if (kind === 'hood') {
+      $<HTMLInputElement>('og-hood-scale').value = String(boxNumber('og-scale') || 0.9);
+      for (const id of ['og-hood-lift', 'og-hood-turn']) $<HTMLInputElement>(id).value = '0';
+    }
     if (kind === 'press-on') {
       $<HTMLInputElement>('og-press-scale').value = '';
       for (const id of ['og-press-dx', 'og-press-dy', 'og-press-dz', 'og-press-spin']) $<HTMLInputElement>(id).value = '0';
@@ -2166,10 +2189,11 @@ async function useOther(ob: ObjectInfo, kind: ItemKind) {
   showOtherCloth();
   if (kind === 'hat') { setTab('accessory'); status(`${ob.name} is on the head at ×${boxNumber('og-scale') || 0.9} with its crown filled for the magnet. Place it, then Fit.`); return; }
   if (kind !== 'press-on') {
-    $<HTMLInputElement>('wrap-turn').value = String(garmentFrontTurn(accessoryManifold!));
+    // the other design models its outfits upright with the front at -y, as the wrap takes them
+    $<HTMLInputElement>('wrap-turn').value = '0';
     syncSlider('wrap-turn');
   }
-  await makeGarment(kind === 'press-on' ? 'press-on' : 'wrap');
+  await makeGarment(kind === 'press-on' || kind === 'hood' ? kind : 'wrap');
 }
 
 /** The Clothing tab's panel for an item from another design: what it is, and the press-on's own controls. */
@@ -2177,14 +2201,16 @@ function showOtherCloth() {
   const kind = otherKind();
   $('og-cloth').classList.toggle('hidden', !kind || kind === 'hat');
   $('og-press-controls').classList.toggle('hidden', kind !== 'press-on');
+  $('og-hood-controls').classList.toggle('hidden', kind !== 'hood');
   const what: Record<string, string> = {
     'press-on': 'A face press-on: the other goose\'s hollow is filled, this goose is carved out of the back the way it is pushed on, the beak hole is cut to this beak and a magnet pocket sits over the head magnet.',
     'slip-over': 'A slip-over outfit: re-seated on this body at its own proportions (scale under Sizes on the Accessory tab), collar at the neck height, hollowed so it slides on over the head.',
+    hood: 'A hooded outfit: scaled, the hood\'s ceiling set just over the head, each height moved onto this neck\'s line, and pushed out wherever it would touch the goose. It goes on over the head, the face looking out of the hood.',
     'clip-on': 'A clip-on shirt: re-seated at its own proportions, hugging the body so it clips on, with pockets over the wing magnets it reaches.',
   };
   $('og-cloth-info').textContent = kind ? `${$<HTMLInputElement>('og-name').value}, ${kindLabel(kind).toLowerCase()}. ${what[kind] ?? ''}` : '';
 }
-$('og-refit').onclick = () => { void makeGarment(otherKind() === 'press-on' ? 'press-on' : 'wrap'); };
+$('og-refit').onclick = () => { const k = otherKind(); void makeGarment(k === 'press-on' || k === 'hood' ? k : 'wrap'); };
 
 // ---------- magnet hole tool ----------
 $<HTMLSelectElement>('hole-mode').onchange = (e) => {

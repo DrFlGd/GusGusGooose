@@ -6,7 +6,7 @@ import { parseStl } from '../src/stl.ts';
 import { loadModel, loadProject, objectsOf } from '../src/load-model.ts';
 import { parse3mfProject } from '../src/threemf-parse.ts';
 import { zipStore } from '../src/threemf-write.ts';
-import { adaptPressOn, beakFrame, garmentFrontTurn, guessKind, pressOnAxes, throughHoles, wingMagnetPockets } from '../src/other-goose.ts';
+import { adaptPressOn, beakFrame, fitHood, guessKind, pressOnAxes, throughHoles, wingMagnetPockets } from '../src/other-goose.ts';
 import { wrapGarment } from '../src/clothing.ts';
 
 const gooseMesh = parseStl(readFileSync('goose/goose.stl'));
@@ -57,6 +57,10 @@ test('a press-on is carved to the goose: no overlap, the beak through the hole, 
   const probe = (dz: number) => r.solid.intersect(Manifold.cube([2, 2, 1], true).translate([h[0], h[1], h[2] + dz])).volume();
   assert.ok(probe(2.5) < 0.05, 'the pocket is open over the magnet');
   assert.ok(probe(7) > 3.5, 'material over the pocket');
+  // the old beak hole (24 mm across, ours is smaller) is filled round our beak: material just above and beside the beak root
+  const root = beak.root, f = beak.forward;
+  const at = (dx: number, dz: number) => r.solid.intersect(Manifold.cube([1, 1, 1], true).translate([root[0] + f[0] * 2 - f[1] * dx, root[1] + f[1] * 2 + f[0] * dx, root[2] + dz])).volume();
+  assert.ok(at(0, 9) > 0.5 || at(9, 0) > 0.5 || at(-9, 0) > 0.5, 'the plug closes round the beak');
 });
 
 test('shapes are told apart: a tube outfit, a C-shaped shirt front, a hat, a small piece', async () => {
@@ -68,19 +72,33 @@ test('shapes are told apart: a tube outfit, a C-shaped shirt front, a hat, a sma
   const hat = Manifold.sphere(30, 64).subtract(Manifold.sphere(28, 64)).trimByPlane([0, 0, 1], 0).add(Manifold.cylinder(2, 45, 45, 64).subtract(Manifold.cylinder(2, 28, 28, 64)));
   assert.equal(guessKind(hat), 'hat');
   assert.equal(guessKind(Manifold.cube([5, 5, 20])), 'skip');
+  // an umbrella's canopy is a dome like a hat, but far wider than a head
+  const canopy = Manifold.sphere(50, 64).subtract(Manifold.sphere(48, 64)).trimByPlane([0, 0, 1], 25);
+  assert.equal(guessKind(canopy), 'skip');
+  assert.equal(guessKind(hoodie(Manifold)), 'hood');
 });
 
-test('a garment is turned so its open back goes to the back, or its V to the front', async () => {
+/** A hood-up hoodie as the other design makes them: a body tube, a tall hood over it closed on top, the face's opening at -y. */
+function hoodie(Manifold: any) {
+  const body = Manifold.cylinder(60, 40, 40, 64).subtract(Manifold.cylinder(62, 37, 37, 64).translate([0, 0, -1]));
+  const hoodOut = Manifold.cylinder(100, 22, 22, 48).add(Manifold.sphere(22, 48).translate([0, 0, 100])).translate([0, 0, 55]);
+  const hoodIn = Manifold.cylinder(102, 19, 19, 48).add(Manifold.sphere(19, 48).translate([0, 0, 102])).translate([0, 0, 53]);
+  const face = Manifold.cube([24, 30, 90]).translate([-12, -32, 80]);
+  return body.add(hoodOut).subtract(hoodIn).subtract(face).subtract(Manifold.cylinder(10, 37, 37, 64).translate([0, 0, 55]));
+}
+
+test('a hooded outfit goes over our head: the ceiling just over it, nothing inside the goose', async () => {
   const { Manifold } = await manifold();
-  const tube = Manifold.cylinder(60, 40, 40, 72).subtract(Manifold.cylinder(62, 37, 37, 72).translate([0, 0, -1]));
-  // open at +x: the front is -x, which is 90° from the wrap's -y front
-  const openX = tube.subtract(Manifold.cube([50, 50, 70]).translate([10, -25, -5]));
-  assert.equal(Math.abs(garmentFrontTurn(openX)), 90);
-  const openY = tube.subtract(Manifold.cube([50, 50, 70]).translate([-25, 10, -5]));
-  assert.ok(Math.abs(garmentFrontTurn(openY)) <= 5, `turn ${garmentFrontTurn(openY)}`);
-  // a closed tube with a V cut into the top at -y
-  const v = tube.subtract(Manifold.cube([30, 30, 30], true).rotate([0, 45, 0]).translate([0, -40, 60]));
-  assert.ok(Math.abs(garmentFrontTurn(v)) <= 10, `turn ${garmentFrontTurn(v)}`);
+  const goose = await toManifold(gooseMesh);
+  const r = await fitHood(hoodie(Manifold), goose, gooseMesh, profile.points, { scale: 1 });
+  assert.equal(r.solid.status(), 'NoError');
+  assert.ok(r.solid.intersect(goose).volume() < 1, 'clear of the goose');
+  const top = goose.boundingBox().max[2];
+  const bb = r.solid.boundingBox();
+  assert.ok(bb.max[2] > top + 2 && bb.max[2] < top + 8, `hood top ${bb.max[2].toFixed(1)} over a head at ${top.toFixed(1)}`);
+  // the neck and head are inside it: straight down from the hood's top, the goose comes before the desk
+  const h = profile.points.head.center as [number, number, number];
+  assert.ok(r.solid.intersect(Manifold.cube([2, 2, 4], true).translate([h[0], h[1], top + 3])).volume() > 1, 'the hood is over the head');
 });
 
 test('an outfit keeps its proportions: scaled height, collar at the neck, clear of the goose; a clip-on gets wing magnet pockets', async () => {
@@ -89,7 +107,7 @@ test('an outfit keeps its proportions: scaled height, collar at the neck, clear 
   // a shirt front open at the back, 70 tall, walls 3 mm, made for a bigger goose
   const tube = Manifold.cylinder(70, 52, 48, 96).subtract(Manifold.cylinder(72, 49, 45, 96).translate([0, 0, -1]));
   const shirt = tube.subtract(Manifold.cube([70, 60, 80]).translate([-35, 20, -5]));
-  const g = await wrapGarment(shirt, goose, { proportional: 0.9, floor: 0, formFit: true, garmentTurn: garmentFrontTurn(shirt) });
+  const g = await wrapGarment(shirt, goose, { proportional: 0.9, floor: 0, formFit: true, garmentTurn: 0 });
   const bb = g.solid.boundingBox();
   assert.ok(Math.abs(bb.max[2] - bb.min[2] - 63) < 4, `height ${(bb.max[2] - bb.min[2]).toFixed(1)}`);
   assert.ok(Math.abs(bb.max[2] - 108) < 3, `top ${bb.max[2].toFixed(1)}`);

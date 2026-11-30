@@ -1,15 +1,21 @@
 // Items made for another desk goose design (a slightly bigger goose sold
-// with its own outfits) adapted to ours. Four kinds:
+// with its own outfits) adapted to ours. Five kinds:
 //
 // - press-on: a plaque that covers the front of the goose (a snack cake, a
 //   snowman) with the other goose's front half hollowed out of its back and
 //   a hole for the beak. The old hollow is filled, the piece is scaled so
 //   its beak hole lands on our beak, and our goose is carved out of the back
-//   along the direction it is pushed on (so nothing hooks), which also cuts
-//   the beak hole to our beak. A magnet pocket over the head magnet holds it.
-// - hat: goes through the usual accessory pipeline on the head point.
+//   along the direction it is pushed on (so nothing hooks). The old beak
+//   hole is filled first, so the carve cuts one the shape of our beak. A
+//   magnet pocket over the head magnet holds it.
+// - hat: goes through the usual accessory pipeline on the head point, its
+//   front (-y, as the other design models everything) turned to the beak.
 // - slip-over: an outfit that drops on over the head (a robe); the garment
 //   wrap re-seats it on our body at its own proportions.
+// - hood: a hooded outfit (a hood-up hoodie) from the body up over the neck
+//   and head, the face looking out of the hood. Scaled, its hood's ceiling
+//   set just over our head, each height moved onto our neck's line (ours
+//   leans forward more), and pushed out wherever it would touch the goose.
 // - clip-on: a shirt front that wraps part way round the body (a jersey);
 //   the same wrap, hugging the body, with pockets for the wing magnets when
 //   the shirt reaches them.
@@ -18,14 +24,16 @@
 
 import type { Manifold as ManifoldT, CrossSection as CrossSectionT } from 'manifold-3d';
 import type { IndexedMesh } from './stl.ts';
-import { fromManifold, manifold, toManifold, type V3 } from './fit.ts';
+import { fromManifold, fromManifoldTagged, manifold, toManifold, toManifoldTagged, type V3 } from './fit.ts';
+import { radialExtents } from './clothing.ts';
 import type { MagnetVoid } from './voids.ts';
 
-export type ItemKind = 'press-on' | 'hat' | 'slip-over' | 'clip-on';
+export type ItemKind = 'press-on' | 'hat' | 'slip-over' | 'hood' | 'clip-on';
 export const ITEM_KINDS: { id: ItemKind | 'skip'; label: string }[] = [
   { id: 'press-on', label: 'Face press-on' },
   { id: 'hat', label: 'Hat' },
   { id: 'slip-over', label: 'Slip-over outfit' },
+  { id: 'hood', label: 'Hooded outfit' },
   { id: 'clip-on', label: 'Clip-on shirt' },
   { id: 'skip', label: 'Leave out' },
 ];
@@ -60,7 +68,15 @@ export function guessKind(solid: ManifoldT): ItemKind | 'skip' {
   // the rest are shells round the body or head: most of their hull is empty
   if (size[2] < 0.3 * big) return 'skip'; // laid flat: loose pieces on a plate
   const hullVol = solid.hull().volume();
-  if (!hullVol || solid.volume() > 0.5 * hullVol) return 'skip';
+  if (!hullVol) return 'skip';
+  const across = Math.max(size[0], size[1]);
+  // a head-sized piece hollowed out underneath: a hat, or hair that sits like one. The crown (well up it) is what must
+  // be head-sized, so a wide brim is fine; an umbrella's canopy is wide all the way up
+  const crown = (() => { const b = solid.slice(bb.min[2] + 0.6 * size[2]).bounds(); return Math.max(b.max[0] - b.min[0], b.max[1] - b.min[1]); })();
+  const headSized = crown <= 70;
+  if (solid.volume() > 0.5 * hullVol) return headSized && hollowUnder(solid) ? 'hat' : 'skip';
+  // a tall shell up over the neck and head: a hooded outfit (the face looks out of the hood)
+  if (size[2] > 1.6 * across && Math.min(size[0], size[1]) > 50 && solid.volume() < 0.35 * hullVol) return 'hood';
   const h = size[2];
   const at = (f: number) => {
     const cs = solid.slice(bb.min[2] + f * h);
@@ -75,10 +91,26 @@ export function guessKind(solid: ManifoldT): ItemKind | 'skip' {
   if (open && ring(mid)) return 'slip-over';
   // closed on top and open underneath: a hat
   // (a hat's flaps or a brim can break the ring low down; somewhere above the middle it goes all the way round the head)
-  if (!open && [0.15, 0.5, 0.6, 0.7, 0.8].some((f) => ring(at(f)))) return 'hat';
+  // (an umbrella's canopy is a dome too, but far wider than a head)
+  if (!open && [0.15, 0.5, 0.6, 0.7, 0.8].some((f) => ring(at(f)))) return headSized ? 'hat' : 'skip';
   // a sheet curving round the front: one piece across most of the width, its middle empty
   if (mid.fill < 0.6 && mid.pieces <= 2 && mid.hull > 0.3 * footprint) return 'clip-on';
   return 'skip';
+}
+
+/** Whether the piece is hollow underneath: rays up from below the middle travel a quarter of its height or more before they meet it. */
+function hollowUnder(solid: ManifoldT): boolean {
+  const bb = solid.boundingBox();
+  const mesh = fromManifold(solid);
+  const h = bb.max[2] - bb.min[2];
+  let deep = 0, n = 0;
+  for (const fx of [-0.15, 0, 0.15]) for (const fy of [-0.15, 0, 0.15]) {
+    const x = (bb.min[0] + bb.max[0]) / 2 + fx * (bb.max[0] - bb.min[0]), y = (bb.min[1] + bb.max[1]) / 2 + fy * (bb.max[1] - bb.min[1]);
+    const t = rayHit(mesh, [x, y, bb.min[2] - 1], [0, 0, 1], h + 2);
+    n++;
+    if (t === null || t - 1 > 0.25 * h) deep++;
+  }
+  return deep >= n * 0.6;
 }
 
 function signedArea(p: [number, number][]): number {
@@ -344,6 +376,35 @@ const apply = (m: number[], p: V3): V3 => [m[0] * p[0] + m[4] * p[1] + m[8] * p[
 const m43 = (m: number[]) => m as unknown as Parameters<ManifoldT['transform']>[0];
 
 /**
+ * The empty cells of `m` connected to the cell at (a, b), when they are
+ * enclosed by material (a hole, not the space round the outline), with the
+ * depth of the front round them.
+ */
+function enclosedAt(m: DepthMap, a: number, b: number): { cells: number[]; rim: number } | null {
+  const i0 = Math.floor((a - m.a0) / m.cell), j0 = Math.floor((b - m.b0) / m.cell);
+  if (i0 < 0 || j0 < 0 || i0 >= m.na || j0 >= m.nb || m.c[j0 * m.na + i0] > -Infinity) return null;
+  const seen = new Uint8Array(m.c.length), cells: number[] = [], stack = [j0 * m.na + i0];
+  seen[stack[0]] = 1;
+  const rims: number[] = [];
+  while (stack.length) {
+    const k = stack.pop()!;
+    cells.push(k);
+    const i = k % m.na, j = (k - i) / m.na;
+    if (i === 0 || j === 0 || i === m.na - 1 || j === m.nb - 1) return null; // reaches the edge: not a hole
+    for (const n of [k - 1, k + 1, k - m.na, k + m.na]) {
+      if (seen[n]) continue;
+      seen[n] = 1;
+      if (m.c[n] === -Infinity) stack.push(n);
+      else rims.push(m.c[n]);
+    }
+  }
+  if (!rims.length) return null;
+  // the hole's own edge is often rounded over: the front round it, not the mean down that bevel
+  rims.sort((x, y) => x - y);
+  return { cells, rim: rims[Math.floor(rims.length * 0.9)] };
+}
+
+/**
  * Fits a press-on (in its own frame, as designed for the other goose) to our
  * goose: see the top of this file.
  */
@@ -437,6 +498,22 @@ export async function adaptPressOn(piece: ManifoldT, goose: ManifoldT, gooseMesh
       for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) m = Math.min(m, front.c[(j + dj) * front.na + i + di]);
       if (m > -Infinity) shrunk[j * front.na + i] = m - 0.6;
     }
+    // the old beak hole too, flush with the front round it: our beak cuts its own hole when the goose is carved
+    // out below, so the piece closes round our smaller beak instead of leaving a gap to the face
+    const hole = enclosedAt(front, midF[0], midF[1]);
+    if (hole) {
+      // two cells into the wall round it as well, so the plug joins the wall rather than floating in the hole
+      const inHole = new Uint8Array(front.c.length);
+      for (const k of hole.cells) inHole[k] = 1;
+      for (const k of hole.cells) {
+        const i = k % front.na, j = (k - i) / front.na;
+        for (let dj = -2; dj <= 2; dj++) for (let di = -2; di <= 2; di++) {
+          const n = (j + dj) * front.na + i + di;
+          const v = inHole[n] ? hole.rim : Math.min(front.c[n], hole.rim);
+          shrunk[n] = Math.max(shrunk[n], v - 0.6);
+        }
+      }
+    }
     const back = cmin; // the back plane of the placed piece
     let fill = await columnSolid({ ...front, c: shrunk }, fr, back - 3, back - 2, 'shrink');
     fill = fill.trimByPlane(fr.f, dot(fr.f, fr.o) + back + 0.01);
@@ -507,66 +584,6 @@ export async function adaptPressOn(piece: ManifoldT, goose: ManifoldT, gooseMesh
 }
 
 // ---------- outfits ----------
-
-/**
- * The garment's front, degrees to pass as `garmentTurn` to the wrap (which
- * takes -y as the front): where the top edge of the body part dips lowest
- * (a V or a robe's crossover), ignoring anything standing out past the body
- * (a raised arm).
- */
-export function garmentFrontTurn(garment: ManifoldT): number {
-  const bb = garment.boundingBox();
-  const cx = (bb.min[0] + bb.max[0]) / 2, cy = (bb.min[1] + bb.max[1]) / 2;
-  const mesh = fromManifold(garment);
-  const P = mesh.positions;
-  // the body's radius from a section a third of the way up
-  const sec = garment.slice(bb.min[2] + 0.33 * (bb.max[2] - bb.min[2]));
-  const rs: number[] = [];
-  for (const p of sec.toPolygons() as [number, number][][]) for (const v of p) rs.push(Math.hypot(v[0] - cx, v[1] - cy));
-  rs.sort((a, b) => a - b);
-  const rBody = rs.length ? rs[Math.floor(rs.length * 0.9)] : Infinity;
-  const N = 36;
-  const top = new Float32Array(N).fill(-Infinity);
-  for (let i = 0; i < P.length; i += 3) {
-    const x = P[i] - cx, y = P[i + 1] - cy;
-    if (Math.hypot(x, y) > rBody * 1.05) continue;
-    const k = Math.floor(((Math.atan2(y, x) + Math.PI * 2) % (Math.PI * 2)) / (Math.PI * 2) * N) % N;
-    top[k] = Math.max(top[k], P[i + 2]);
-  }
-  // an open back (a clip-on): the widest run of angles with no material half way up is the back
-  const ring = new Uint8Array(N);
-  const mid = garment.slice(bb.min[2] + 0.5 * (bb.max[2] - bb.min[2]));
-  for (const p of mid.toPolygons() as [number, number][][]) for (let i = 0; i < p.length; i++) {
-    const q = p[(i + 1) % p.length];
-    for (let s = 0; s <= 4; s++) {
-      const x = p[i][0] + (q[0] - p[i][0]) * s / 4 - cx, y = p[i][1] + (q[1] - p[i][1]) * s / 4 - cy;
-      ring[Math.floor(((Math.atan2(y, x) + Math.PI * 2) % (Math.PI * 2)) / (Math.PI * 2) * N) % N] = 1;
-    }
-  }
-  let gapStart = -1, gapLen = 0;
-  for (let k = 0; k < N; k++) {
-    let len = 0;
-    while (len < N && !ring[(k + len) % N]) len++;
-    if (len > gapLen) { gapLen = len; gapStart = k; }
-  }
-  if (gapLen >= 4 && gapLen < N) {
-    const back = ((gapStart + gapLen / 2) / N) * 360;
-    return Math.round(((270 - (back + 180) + 540) % 360) - 180);
-  }
-  // smooth over neighbours and take the lowest
-  let best = 0, bestV = Infinity;
-  for (let k = 0; k < N; k++) {
-    const vals = [-1, 0, 1].map((d) => top[(k + d + N) % N]).filter((v) => v > -Infinity);
-    if (!vals.length) continue;
-    const v = vals.reduce((s, x) => s + x, 0) / vals.length;
-    if (v < bestV) { bestV = v; best = k; }
-  }
-  const angle = ((best + 0.5) / N) * 360; // degrees, the front's direction in the garment's frame
-  // the wrap turns the garment's -y (270°) onto the goose's front: turn by the difference
-  let turn = 270 - angle;
-  turn = ((turn + 540) % 360) - 180;
-  return Math.round(turn);
-}
 
 /**
  * Pockets for the goose's side (wing) magnets in a clip-on garment, where it
@@ -654,4 +671,163 @@ function rayAll(mesh: IndexedMesh, o: V3, d: V3, max: number): number[] {
     if (dist > 1e-6 && dist < max) out.push(dist);
   }
   return out.sort((a, b) => a - b);
+}
+
+// ---------- hooded outfits ----------
+
+export interface HoodOptions {
+  /** scale from the other goose to ours */
+  scale?: number;
+  /** room left between the goose and the inside, mm */
+  clearance?: number;
+  /** degrees about the vertical, on top of facing the hood's front (-y) to the beak */
+  turn?: number;
+  /** extra height, mm, on top of the hood's ceiling resting just over the head */
+  lift?: number;
+  /** material runs to keep (see toManifoldTagged) */
+  tags?: { firstID: number; count: number; fallback?: number };
+}
+
+const centroid = (polys: [number, number][][]): [number, number, number] => {
+  let sx = 0, sy = 0, sa = 0;
+  for (const p of polys) for (let i = 0; i < p.length; i++) {
+    const [ax, ay] = p[i], [bx, by] = p[(i + 1) % p.length], c = ax * by - bx * ay;
+    sa += c; sx += (ax + bx) * c; sy += (ay + by) * c;
+  }
+  return Math.abs(sa) > 1e-9 ? [sx / (3 * sa), sy / (3 * sa), sa / 2] : [0, 0, 0];
+};
+
+/** A running mean over `w` entries each side, skipping entries that are not numbers. */
+function smoothSeries(v: number[], w: number): number[] {
+  return v.map((_, i) => {
+    let s = 0, n = 0;
+    for (let k = i - w; k <= i + w; k++) if (k >= 0 && k < v.length && Number.isFinite(v[k])) { s += v[k]; n++; }
+    return n ? s / n : NaN;
+  });
+}
+
+/**
+ * Fits a hooded outfit made for the other goose (front at -y, upright) to
+ * ours: see the top of this file.
+ */
+export async function fitHood(garment: ManifoldT, goose: ManifoldT, gooseMesh: IndexedMesh, points: Record<string, MagnetVoid>, opts: HoodOptions = {}): Promise<{ solid: ManifoldT; mesh: IndexedMesh; faceMaterial?: Uint8Array; warnings: string[]; notes: string[] }> {
+  const scale = opts.scale ?? OTHER_GOOSE_SCALE, clearance = opts.clearance ?? 1;
+  const { Manifold } = await manifold();
+  const warnings: string[] = [], notes: string[] = [];
+  const beak = beakFrame(gooseMesh, points);
+  const f = beak.forward;
+  // turn its front (-y) to the beak, and scale
+  const phi = Math.atan2(f[1], f[0]) + Math.PI / 2 + ((opts.turn ?? 0) * Math.PI) / 180;
+  const c = Math.cos(phi) * scale, sn = Math.sin(phi) * scale;
+  let g = garment.transform([c, sn, 0, 0, -sn, c, 0, 0, 0, 0, scale, 0, 0, 0, 0, 1] as never);
+  // the hood's ceiling: straight up from the middle of the hood, its inside
+  let bb = g.boundingBox();
+  const zAt = (t: number) => bb.min[2] + t * (bb.max[2] - bb.min[2]);
+  const mesh0 = fromManifold(g);
+  let ceiling = bb.max[2] - 2;
+  {
+    const z = zAt(0.85);
+    const [hx, hy] = centroid(g.slice(z).hull().toPolygons() as [number, number][][]);
+    const t = rayHit(mesh0, [hx, hy, z], [0, 0, 1], bb.max[2] - z + 1);
+    if (t !== null) ceiling = z + t;
+  }
+  const gb = goose.boundingBox();
+  const headTop = gb.max[2];
+  const dz = headTop + clearance + 1 + (opts.lift ?? 0) - ceiling;
+  g = g.translate([0, 0, dz]);
+  bb = g.boundingBox();
+  notes.push(`scaled ×${scale.toFixed(2)}, the hood's ceiling ${(clearance + 1 + (opts.lift ?? 0)).toFixed(1)} mm over the head, the hem ${bb.min[2].toFixed(0)} mm above the desk`);
+
+  // each height's middle: the goose's (its beak left out) and the garment's (the hull of its section, so an open front counts)
+  const step = 2;
+  const zs: number[] = [];
+  for (let z = bb.min[2] + step / 2; z < bb.max[2]; z += step) zs.push(z);
+  const noBeak = goose.trimByPlane([-f[0], -f[1], 0], -(f[0] * beak.root[0] + f[1] * beak.root[1]) - 1);
+  const ox: number[] = [], oy: number[] = [], gx: number[] = [], gy: number[] = [];
+  for (const z of zs) {
+    const src = z > beak.root[2] - 20 ? noBeak : goose;
+    const [x, y, a] = centroid(src.slice(z).toPolygons() as [number, number][][]);
+    ox.push(a > 1 ? x : NaN); oy.push(a > 1 ? y : NaN);
+    const [hx, hy, ha] = centroid(g.slice(z).hull().toPolygons() as [number, number][][]);
+    gx.push(ha > 1 ? hx : NaN); gy.push(ha > 1 ? hy : NaN);
+  }
+  // above the head there is no goose: carry its last middle up
+  for (let k = 1; k < zs.length; k++) if (!Number.isFinite(ox[k])) { ox[k] = ox[k - 1]; oy[k] = oy[k - 1]; }
+  for (let k = zs.length - 2; k >= 0; k--) if (!Number.isFinite(ox[k])) { ox[k] = ox[k + 1]; oy[k] = oy[k + 1]; }
+  const w = Math.round(10 / step);
+  const sox = smoothSeries(ox, w), soy = smoothSeries(oy, w), sgx = smoothSeries(gx, w), sgy = smoothSeries(gy, w);
+  const shiftX = smoothSeries(sox.map((v, k) => v - sgx[k]), w), shiftY = smoothSeries(soy.map((v, k) => v - sgy[k]), w);
+  const kOf = (z: number) => Math.min(zs.length - 1, Math.max(0, (z - zs[0]) / step));
+  const lerp = (arr: number[], z: number) => { const kf = kOf(z), k0 = Math.floor(kf), k1 = Math.min(arr.length - 1, k0 + 1), t = kf - k0; const a = Number.isFinite(arr[k0]) ? arr[k0] : arr[k1], b = Number.isFinite(arr[k1]) ? arr[k1] : arr[k0]; return a * (1 - t) + b * t; };
+
+  // the moved garment, sampled finely so the moves bend it smoothly
+  const tags = opts.tags;
+  const refined = g.refineToLength(2);
+  const tagged = tags ? fromManifoldTagged(refined, tags.firstID, tags.count, tags.fallback ?? 0) : null;
+  const m = tagged ? tagged.mesh : fromManifold(refined);
+  const P = Float32Array.from(m.positions);
+  for (let i = 0; i < P.length; i += 3) { P[i] += lerp(shiftX, P[i + 2]); P[i + 1] += lerp(shiftY, P[i + 2]); }
+  let moved = tags ? await toManifoldTagged({ positions: P, triangles: m.triangles }, tagged!.faceMaterial, tags.firstID) : await toManifold({ positions: P, triangles: m.triangles });
+
+  // where its inside would touch the goose, push it out: per height and angle round our goose's middle, smoothed
+  const N = 72, B = zs.length;
+  const need = new Float32Array(N * B);
+  for (let k = 0; k < B; k++) {
+    const z = zs[k], cx = sox[k], cy = soy[k];
+    const gin = new Float32Array(N).fill(Infinity), gout = new Float32Array(N);
+    radialExtents(moved.slice(z).toPolygons() as [number, number][][], cx, cy, N, 0, gin, gout);
+    const oin = new Float32Array(N).fill(Infinity), oout = new Float32Array(N);
+    radialExtents(goose.slice(z).toPolygons() as [number, number][][], cx, cy, N, 0, oin, oout);
+    for (let i = 0; i < N; i++) if (gin[i] < Infinity && oout[i] > 0) need[k * N + i] = Math.max(0, oout[i] + clearance - gin[i]);
+  }
+  let push = need;
+  {
+    // the largest over the blur's reach, then a blur: the wall moves out smoothly and never back in where the goose needs room
+    const ma = 4, mb = 3;
+    const grown = new Float32Array(push.length);
+    for (let k = 0; k < B; k++) for (let i = 0; i < N; i++) {
+      let mx = 0;
+      for (let dk = -mb; dk <= mb; dk++) { const k2 = Math.min(B - 1, Math.max(0, k + dk)); for (let di = -ma; di <= ma; di++) mx = Math.max(mx, push[k2 * N + ((i + di + N) % N)]); }
+      grown[k * N + i] = mx;
+    }
+    push = grown;
+    for (let pass = 0; pass < 3; pass++) {
+      const next = new Float32Array(push.length);
+      for (let k = 0; k < B; k++) for (let i = 0; i < N; i++) {
+        let sum = 0, n = 0;
+        for (let dk = -mb; dk <= mb; dk++) { const k2 = Math.min(B - 1, Math.max(0, k + dk)); for (let di = -ma; di <= ma; di++) { sum += push[k2 * N + ((i + di + N) % N)]; n++; } }
+        next[k * N + i] = sum / n;
+      }
+      push = next;
+    }
+  }
+  let most = 0;
+  for (const v of push) most = Math.max(most, v);
+  if (most > 0.05) {
+    for (let i = 0; i < P.length; i += 3) {
+      const z = P[i + 2], kf = kOf(z), k0 = Math.floor(kf), k1 = Math.min(B - 1, k0 + 1), t = kf - k0;
+      const cx = lerp(sox, z), cy = lerp(soy, z);
+      const dx = P[i] - cx, dy = P[i + 1] - cy, r = Math.hypot(dx, dy);
+      if (r < 1e-6) continue;
+      const af = ((Math.atan2(dy, dx) + Math.PI * 2) % (Math.PI * 2)) / (Math.PI * 2) * N - 0.5;
+      const i0 = ((Math.floor(af) % N) + N) % N, i1 = (i0 + 1) % N, fa = af - Math.floor(af);
+      const row = (k: number) => push[k * N + i0] * (1 - fa) + push[k * N + i1] * fa;
+      const d = row(k0) * (1 - t) + row(k1) * t;
+      P[i] += (dx / r) * d; P[i + 1] += (dy / r) * d;
+    }
+    moved.delete();
+    moved = tags ? await toManifoldTagged({ positions: P, triangles: m.triangles }, tagged!.faceMaterial, tags.firstID) : await toManifold({ positions: P, triangles: m.triangles });
+    notes.push(`pushed out by up to ${most.toFixed(1)} mm where it would touch the goose`);
+  }
+  // what the smoothed push left touching the goose (a few mm³ at most) is cut away
+  const overlap = moved.intersect(goose).volume();
+  if (overlap > 0.5) {
+    const cut = moved.subtract(goose);
+    const bodies = cut.decompose().sort((a, b) => b.volume() - a.volume());
+    moved.delete();
+    moved = bodies.length > 1 ? Manifold.union(bodies.filter((b) => b.volume() > 0.02 * bodies[0].volume())) : bodies[0];
+    notes.push(`${overlap.toFixed(0)} mm³ still touching the goose cut away`);
+  }
+  const out = tags ? fromManifoldTagged(moved, tags.firstID, tags.count, tags.fallback ?? 0) : { mesh: fromManifold(moved), faceMaterial: undefined };
+  return { solid: moved, mesh: out.mesh, faceMaterial: out.faceMaterial, warnings, notes };
 }

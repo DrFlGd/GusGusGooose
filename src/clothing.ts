@@ -778,7 +778,7 @@ export function smoothMesh(mesh: IndexedMesh, passes: number): IndexedMesh {
  * per angle; angle i is measured in the turned frame (ray direction i - turn).
  * Angles no edge crosses keep rmin = Infinity and rmax = 0.
  */
-function radialExtents(polys: [number, number][][], cx: number, cy: number, N: number, turn: number, rmin: Float32Array, rmax: Float32Array) {
+export function radialExtents(polys: [number, number][][], cx: number, cy: number, N: number, turn: number, rmin: Float32Array, rmax: Float32Array) {
   const twoPi = Math.PI * 2;
   for (const poly of polys) {
     for (let e = 0; e < poly.length; e++) {
@@ -1015,21 +1015,23 @@ export async function wrapGarment(garment: ManifoldT, goose: ManifoldT, opts: Pa
   if (prop) {
     let w = new Float32Array(N * bands);
     const collarBand = Math.min(bands - 1, Math.max(0, Math.floor((collar / gh) * bands - 0.5)));
-    for (let b = 0; b < bands; b++) {
-      const bb2 = Math.min(b, collarBand); // above the collar (a raised arm) the collar's warp carries on
-      const uu = (bb2 + 0.5) / bands;
-      for (let i = 0; i < N; i++) {
-        const th = ((i + 0.5) / N) * Math.PI * 2;
-        w[b * N + i] = sampleInner(th, zOf(uu)) + 0.3 + liner - prop * rmin[bb2 * N + i];
-      }
-    }
-    // a running median round each band takes out bins whose inside is a sleeve or a fold, then a blur smooths it
+    // a running median round each band of the garment's inside takes out bins that are a sleeve or a fold; the goose's
+    // side is left as it is, so a narrow bulge of the body (the tail) still pushes the wall out over it
     const med = (row: Float32Array, w: number) => Float32Array.from(row, (_, i) => {
       const win: number[] = [];
       for (let k = -w; k <= w; k++) win.push(row[(i + k + N) % N]);
       return win.sort((x, y) => x - y)[w];
     });
-    for (let b = 0; b < bands; b++) w.set(med(w.subarray(b * N, (b + 1) * N), Math.round(N / 24)), b * N);
+    const rminMed = new Float32Array(rmin.length);
+    for (let b = 0; b < bands; b++) rminMed.set(med(rmin.subarray(b * N, (b + 1) * N), Math.round(N / 24)), b * N);
+    for (let b = 0; b < bands; b++) {
+      const bb2 = Math.min(b, collarBand); // above the collar (a raised arm) the collar's warp carries on
+      const uu = (bb2 + 0.5) / bands;
+      for (let i = 0; i < N; i++) {
+        const th = ((i + 0.5) / N) * Math.PI * 2;
+        w[b * N + i] = sampleInner(th, zOf(uu)) + 0.3 + liner - prop * rminMed[bb2 * N + i];
+      }
+    }
     // then the largest over the blur's reach, so blurring never pulls the wall in where the body needs it (the tail)
     {
       const ma = Math.round(N / 24), mb = 2;

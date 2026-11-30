@@ -26,6 +26,12 @@ export interface PrepareOptions {
    * so the fill's floor is the base (a hat's brim may hang below it)
    */
   fill?: number;
+  /**
+   * with `fill`: fill down from the cavity's ceiling instead of up from its
+   * floor, so the base sits `fill` mm under where the head inside it reached
+   * (hats and hair made for a head like ours, whose sides hang well down)
+   */
+  fillFromTop?: boolean;
   /** centre on the footprint of the lowest `footprintDepth` mm instead of the whole bounding box */
   centre: 'bbox' | 'footprint';
   /**
@@ -86,7 +92,7 @@ export async function prepareAccessory(raw: ManifoldT, opts: PrepareOptions): Pr
   const warnings: string[] = [];
   let fill: Prepared['fill'];
   if (opts.fill && opts.fill > 0) {
-    const f = await fillCavity(m, opts.fill);
+    const f = await fillCavity(m, opts.fill, opts.fillFromTop);
     if (f) {
       m = f.solid;
       fill = { floor: f.floor, depth: f.depth, volume: f.volume };
@@ -195,9 +201,11 @@ export async function holdsMagnet(m: ManifoldT, diameter: number, thickness: num
  * much smaller hole is left. The ceiling is the first material on the axis
  * above the base. The fill is the hole, extruded over the depth, cut back to
  * the walls. Returns the model lowered so the floor is at z = 0 with the fill
- * added, or null when there is no cavity.
+ * added, or null when there is no cavity. With `fromTop` the floor is
+ * instead `depth` under the ceiling (where the head the piece was made for
+ * reached), when the axis is in the cavity there.
  */
-export async function fillCavity(m: ManifoldT, depth: number): Promise<{ solid: ManifoldT; floor: number; depth: number; volume: number } | null> {
+export async function fillCavity(m: ManifoldT, depth: number, fromTop = false): Promise<{ solid: ManifoldT; floor: number; depth: number; volume: number } | null> {
   const { Manifold, CrossSection } = await manifold();
   const bb = m.boundingBox();
   const height = bb.max[2] - bb.min[2];
@@ -219,7 +227,8 @@ export async function fillCavity(m: ManifoldT, depth: number): Promise<{ solid: 
   const onAxis = m.intersect(pillar).decompose().map((b) => b.boundingBox().min[2]).filter((z) => z > bb.min[2] + 1e-6);
   const ceiling = onAxis.length ? Math.min(...onAxis) : bb.max[2];
   let floor = -Infinity;
-  for (let z = bb.min[2] + dz / 2; z < ceiling - dz; z += dz) {
+  if (fromTop && ceiling - depth > bb.min[2] && holeAt(ceiling - depth + dz / 2)) floor = ceiling - depth;
+  if (floor === -Infinity) for (let z = bb.min[2] + dz / 2; z < ceiling - dz; z += dz) {
     const here = holeAt(z);
     if (!here) continue;
     const up = holeAt(Math.min(z + depth, z + (ceiling - z) / 2));
