@@ -2394,7 +2394,7 @@ const slotsMaterials = {
 const SLOT_VERSION_NOTES: Record<Character['id'], Record<string, string>> = {
   goose: {
     side: 'A rectangular bore square to the channel; the keys are flat bars that lie on a side to print.',
-    upright: 'The same bore; the belly keys get a level inner end and print standing on it, upside down, so their outer face has the belly\'s own layer lines. The head key still lies on its side.',
+    upright: 'The same bore; the belly keys get a level inner end and print standing on it, upside down, so their outer face has the belly\'s own layer lines. The head key still lies on its side, and wing keys that carry their magnets lie down too, pocket up.',
     swept: 'The magnet\'s own shape swept along the channel, so the channel is as small as it can be; the keys have six sloping sides and lie on the seat\'s face plane to print.',
   },
   otter: {
@@ -2419,6 +2419,9 @@ function slotOptions(): SlotOptions {
     keyClear: n('slots-key-clear', DEFAULT_SLOTS.keyClear),
     keyGap: n('slots-gap', DEFAULT_SLOTS.keyGap),
     boreStart: DEFAULT_SLOTS.boreStart,
+    cradle: character.id === 'goose' && $<HTMLInputElement>('slots-cradle').checked
+      ? { clear: n('slots-cradle-clear', DEFAULT_SLOTS.cradle!.clear), slack: DEFAULT_SLOTS.cradle!.slack }
+      : null,
     tongue: character.id === 'goose' && $<HTMLInputElement>('slots-tongue').checked
       ? { proud: n('slots-proud', 1.5), clear: n('slots-tongue-clear', 0.15), size: [n('slots-tongue-w', 6), n('slots-tongue-h', 2)], offset: DEFAULT_SLOTS.tongue!.offset }
       : null,

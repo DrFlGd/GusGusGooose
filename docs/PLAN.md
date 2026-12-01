@@ -487,6 +487,22 @@ elsewhere):
   7.7 mm through the seat's thickness because the magnet travels obliquely
   to its own faces; it only becomes snug at the seat. A white key fills each
   channel and sits flush.
+- **Wing keys carry their magnets** (Jerred, 2026-11-29: a loose magnet up
+  49 mm of channel was fiddly). Each wing key reaches up to 1.5 mm short of
+  where the bore starts at the seat, and its end is a pocket: the magnet
+  void, 0.05 mm/side wider across the magnet's face, from the magnet's inner
+  face out through the seat's outer face, so the magnet drops in from the
+  outside and its face stands proud of the key. The key's outer side stays
+  0.4 mm under the seat's outer-face plane. Pushed home, the magnet's face
+  meets the seat's outer face first; the key alone has 1.5 mm more travel
+  (0.65 mm for the swept style), so the magnet sits flat on the skin wall.
+  The pocket holds the magnet's lower corner (about 40% of it, the part
+  past the seat's centre plane: the bore starts there). Feather-edged fins
+  where the pocket meets the bore's side walls are trimmed below 0.8 mm.
+  These keys always print lying down, pocket up (no level end). The head key
+  is unchanged (Jerred: the head is fine). `SlotOptions.cradle` (null for
+  the old keys), `ChannelSpec.cradle`, `--no-cradle`, and a switch in the
+  Goose tab.
 - **Beak**: nothing to do. Its magnet already slides in from the back face
   along a slot (`slots` in the profile); the beak is printed on its own in
   orange, loaded, and glued to the face over the head key.
