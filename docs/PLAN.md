@@ -772,6 +772,20 @@ their mount is turned off and the holder takes over.
 Tests: `test/face.test.ts` (stand-in shapes in `test/face-standins.ts`, only
 for the tests); `node scripts/face-smoke.ts` after `npx vite build`.
 
+## Backlog
+
+- **Retire the old wrap (Jerred, 2026-12-01).** The natural fit may replace
+  the wrap completely. Before it goes: move what only the wrap has (the
+  liner, *Keep the top in proportion*) to the natural fit or drop it, decide
+  what a build saved with the wrap does when opened (it opens with the wrap
+  today), and take the wrap's fields and the *Fit* choice out of the Clothing
+  tab. Shirts made in the app share the wrap's cavity code and stay.
+- **Hem and neck heights for the natural fit (Jerred, 2026-12-01).** The
+  natural fit seats a model by its own *Sits from ... up to* fields; the hem
+  and neck heights (and their two rings on the goose) only act on shirts and
+  the wrap. Letting them set where a loaded model's hem and neck land would
+  make the rings mean the same thing for every garment.
+
 ## Still needed from Jerred
 
 - [ ] The goose base STL with the magnet voids in it, the exact file sliced from. It gets bundled into the app at `goose/goose.stl`.
