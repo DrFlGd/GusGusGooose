@@ -9,7 +9,6 @@ import type { Manifold as ManifoldT } from 'manifold-3d';
 import { parseStl, serializeStl, type IndexedMesh } from '../stl.ts';
 import { DEFAULT_PROFILE, fitAccessory, frameAt, fromManifold, fromManifoldTagged, manifold, placementMatrix, spinToward, standFrame, surfaceUp, toManifold, toManifoldTagged, type FitProfile, type FitResult, type Placement } from '../fit.ts';
 import { loadModel } from '../load-model.ts';
-import { besidePoint, placeAsIs, PREFITTED, PREFITTED_SPIN } from '../prefitted.ts';
 import { DEFAULT_PREPARE, holdsMagnet, prepareAccessory, type PrepareOptions, type Side } from '../prepare.ts';
 import { buildFlat, cssColor, DEFAULT_FLAT, svgDesign, type FlatDesign, type FlatOptions } from '../flat.ts';
 import { bounds, type Contour, type RGB } from '../vendor/contour.ts';
@@ -34,6 +33,7 @@ import { characterPaint, layoutCharacter, type CharacterSlotsBuild } from '../de
 import { buildSlideIn, slideInCharacter } from '../slide-in-characters.ts';
 import { characterOf, CHARACTERS, type Character } from '../characters.ts';
 import { splitByMaterial } from '../split-colours.ts';
+import { besidePoint, placeAsIs, PREFITTED, PREFITTED_SPIN } from '../prefitted.ts';
 import { PaintState } from './paint.ts';
 import { faceIdMap } from './pick.ts';
 import { insidePolygon } from '../paint-fill.ts';
@@ -603,7 +603,7 @@ async function applyPrepare() {
   const fillDepth = Number($<HTMLInputElement>('prep-fill').value);
   prep.fill = fillDepth > 0 ? fillDepth : undefined;
   // the puck: always, never, or when the model on its own has no room for the pocket at the magnet; under the model or behind it
-  const puckMode = activePoint === 'neck' || activePoint === PREFITTED ? 'never' : $<HTMLSelectElement>('prep-puck').value;
+  const puckMode = activePoint === 'neck' ? 'never' : $<HTMLSelectElement>('prep-puck').value;
   const magnet = magnetSize();
   const attach = $<HTMLSelectElement>('prep-puck-attach').value as 'under' | 'behind';
   const puck = { diameter: Number($<HTMLInputElement>('prep-puck-d').value) || magnet.diameter + 4, height: Number($<HTMLInputElement>('prep-puck-h').value) || magnet.puckHeight, at: puckAt, attach };
