@@ -82,8 +82,130 @@ export interface FitResult {
 // one engine for everyone: callers that start together must share it, or their solids cannot be mixed
 let wasm: Promise<ManifoldToplevel> | null = null;
 export function manifold(): Promise<ManifoldToplevel> {
-  if (!wasm) wasm = Module().then((m) => { m.setup(); return m; });
+  if (!wasm) wasm = Module().then((m) => { m.setup(); trackHandles(m); return m; });
   return wasm;
+}
+
+// ---------- the engine's memory ----------
+// A solid or a cross-section lives in the engine's own memory, which the browser does not see: it only gives a
+// handle's memory back when it gets round to collecting the small JavaScript object that stands for it, and with
+// large models (a million faces, a dozen copies per fit) that is far too late: the engine runs into its 4 GB limit
+// first ("memory access out of bounds"). So each piece of work runs in a scope: every handle made while it runs is
+// given back when it ends, except the ones its result holds.
+type Handle = { delete(): void; isDeleted(): boolean };
+const isHandle = (v: unknown): v is Handle => !!v && typeof v === 'object' && typeof (v as Handle).delete === 'function' && typeof (v as Handle).isDeleted === 'function';
+let scope: Set<Handle> | null = null;
+
+/** Notes what a call into the engine made, for the scope that is running; never what was handed in. */
+function note<T>(made: T, self: unknown, args: ArrayLike<unknown>): T {
+  if (!made || typeof made !== 'object') return made;
+  if (Array.isArray(made)) { for (const m of made) note(m, self, args); return made; }
+  if (!isHandle(made) || made === self) return made;
+  if (!scope) { counts.loose++; return made; }
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === made || (Array.isArray(a) && a.includes(made))) return made;
+  }
+  if (!scope.has(made)) { scope.add(made); counts.made++; }
+  return made;
+}
+const counts = { made: 0, freed: 0, loose: 0 };
+/** How many handles scopes have noted and given back so far, and how many were made outside any scope (left to the collector); for tests and for finding leaks. */
+export const handleCounts = () => ({ ...counts });
+
+/** Wraps the engine's classes once, so every solid and cross-section they hand out is noted. */
+function trackHandles(m: ManifoldToplevel) {
+  const mod = m as unknown as Record<string, unknown>;
+  const leave = new Set(['constructor', 'delete', 'deleteLater', 'isDeleted', 'isAliasOf', 'clone', 'prototype']);
+  for (const name of ['Manifold', 'CrossSection']) {
+    const C = mod[name] as (new (...a: unknown[]) => unknown) & Record<string, unknown>;
+    if (typeof C !== 'function') continue;
+    // the methods of a solid are on the prototype the engine gives its instances, not on the class the module shows
+    const sample = (name === 'Manifold' ? (C.cube as (s: number[]) => Handle)([1, 1, 1]) : (C.square as (s: number[]) => Handle)([1, 1]));
+    const instances = Object.getPrototypeOf(sample) as Record<string, unknown>;
+    sample.delete();
+    for (const owner of [C as unknown as Record<string, unknown>, instances]) {
+      for (const key of Object.getOwnPropertyNames(owner)) {
+        if (leave.has(key)) continue;
+        const d = Object.getOwnPropertyDescriptor(owner, key);
+        if (!d || typeof d.value !== 'function' || !d.writable) continue;
+        const f = d.value as (...a: unknown[]) => unknown;
+        owner[key] = function (this: unknown, ...a: unknown[]) { return note(f.apply(this, a), this, a); };
+      }
+    }
+    mod[name] = new Proxy(C, { construct: (target, a, newTarget) => note(Reflect.construct(target, a, newTarget) as object, null, a) });
+  }
+}
+
+/** Every engine handle a result holds, looking through its arrays and plain parts. */
+export function handlesIn(v: unknown, found = new Set<Handle>(), depth = 0): Set<Handle> {
+  if (!v || typeof v !== 'object' || depth > 5 || ArrayBuffer.isView(v) || v instanceof ArrayBuffer) return found;
+  if (isHandle(v)) { found.add(v); return found; }
+  if (Array.isArray(v)) { for (const x of v) handlesIn(x, found, depth + 1); return found; }
+  if (v instanceof Map) { for (const x of v.values()) handlesIn(x, found, depth + 1); return found; }
+  for (const x of Object.values(v as Record<string, unknown>)) handlesIn(x, found, depth + 1);
+  return found;
+}
+
+let openScopes = 0, tangled = false;
+function beginScope(): [Set<Handle>, Set<Handle> | null] {
+  const outer = scope, mine = new Set<Handle>();
+  scope = mine;
+  openScopes++;
+  return [mine, outer];
+}
+function endScope(mine: Set<Handle>, outer: Set<Handle> | null, result: unknown) {
+  openScopes--;
+  // scopes close in the order they opened, innermost first. If one does not, two pieces of work ran into each other
+  // and it is no longer known who made what: nothing is freed by hand until all of them are done (the collector does it)
+  if (scope !== mine) tangled = true;
+  if (tangled) { if (openScopes === 0) { scope = null; tangled = false; } return; }
+  scope = outer;
+  // what the result holds lives on: it is the caller's now (the scope round this one, when there is one)
+  for (const h of handlesIn(result)) if (mine.delete(h)) outer?.add(h);
+  // (the engine's own wrappers delete some of what they make on the way: those count as freed too)
+  for (const h of mine) { try { if (!h.isDeleted()) h.delete(); } catch { /* already gone */ } counts.freed++; }
+}
+
+/**
+ * Runs a piece of engine work and gives back the memory of everything it made
+ * on the way, keeping only the solids its result holds. The work must not wait
+ * on anything but the engine (no timers, no files): other work that ran in
+ * such a wait would have its solids taken for this one's.
+ *
+ * Called from inside a running scope it is part of that scope (its result is
+ * the outer work's to keep or drop). Called from outside it takes its turn:
+ * two pieces of work started together run one after the other, so neither can
+ * free what the other made.
+ */
+export function scoped<T>(work: () => Promise<T> | T): Promise<T> {
+  if (scope) return runScope(work);
+  const run = turn.then(() => runScope(work));
+  turn = run.then(() => undefined, () => undefined);
+  return run;
+}
+let turn: Promise<void> = Promise.resolve();
+async function runScope<T>(work: () => Promise<T> | T): Promise<T> {
+  await manifold();
+  const [mine, outer] = beginScope();
+  let result: T;
+  try { result = await work(); } catch (err) { endScope(mine, outer, null); throw err; }
+  endScope(mine, outer, result);
+  return result;
+}
+/** The same for work that does not wait at all. */
+export function scopedNow<T>(work: () => T): T {
+  const [mine, outer] = beginScope();
+  let result: T;
+  try { result = work(); } catch (err) { endScope(mine, outer, null); throw err; }
+  endScope(mine, outer, result);
+  return result;
+}
+/** Whether a solid's memory has been given back (it must not be used again). */
+export const isFreed = (h: unknown): boolean => isHandle(h) && h.isDeleted();
+/** Gives a solid's memory back now; for one that has been replaced and is used nowhere else. Safe to call twice. */
+export function release(...handles: unknown[]) {
+  for (const h of handles) { try { if (isHandle(h) && !h.isDeleted()) { h.delete(); counts.freed++; } } catch { /* already gone */ } }
 }
 
 export async function toManifold(mesh: IndexedMesh): Promise<ManifoldT> {
@@ -315,7 +437,7 @@ export function spinToward(axis: V3, local: [number, number], world: V3): number
  * Fit `accessory` (local frame: base centred on the origin, +Z up, so -Z is
  * the side that meets the goose) onto the goose at a magnet point.
  */
-export async function fitAccessory(
+async function fitAccessoryWork(
   goose: ManifoldT,
   accessory: ManifoldT,
   profile: FitProfile,
@@ -505,3 +627,6 @@ const norm = (a: V3) => Math.hypot(a[0], a[1], a[2]);
 const scale = (a: V3, s: number): V3 => [a[0] * s, a[1] * s, a[2] * s];
 const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const normalize = (a: V3): V3 => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+
+// runs in a scope of its own, so the engine's memory for what it made on the way is given back
+export function fitAccessory(...a: Parameters<typeof fitAccessoryWork>): ReturnType<typeof fitAccessoryWork> { return scoped(() => fitAccessoryWork(...a)) as ReturnType<typeof fitAccessoryWork>; }

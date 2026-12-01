@@ -323,6 +323,7 @@
             <select id="cloth-collar">
               <option value="tilt">Opens at the front; goes on tilted, beak first</option>
               <option value="drop">Clears head and beak; drops straight on</option>
+              <option value="back">Clears head and beak; the room is behind the neck, the front stays</option>
             </select>
           </div>
           <div class="field"><span>Extra gap at the neck</span><span class="val"><input type="number" id="cloth-gap" min="0" step="0.5" value="1" /><span class="unit">mm</span></span></div>
@@ -411,7 +412,7 @@
               <p class="small muted" id="nat-grab-note">Press Grab a part, then click the garment where you want to take hold of it. Drag the handle's dot over the garment to slide that part of the fabric up, down or round the body; the fabric near it follows, and the fit runs again when you let go. With Keep its shape the part (a hood's tip, a pocket) stays as it was made and lies on the body in one piece, and the stretch goes into the fabric round it.</p>
               <div id="nat-handle-list"></div>
               <input type="hidden" id="nat-handles" value="" />
-              <p class="small muted">Clearance, wall thickness (the least wall kept over the goose), the collar and the split come from the settings above. Hem and neck heights are for shirts and the wrap.</p>
+              <p class="small muted">Clearance, wall thickness (the least wall kept over the goose), the collar, the gap and spread at the neck, the split and form fit come from the settings above. The gap widens the model's neck all round over the spread's height, measured down from its top edge. Hem and neck heights are for shirts and the wrap.</p>
             </div>
             <div id="fit-wrap" class="hidden">
               <p class="muted small">The loaded model is shown where the wrap will put it (scaled and leaned, before bending to the body). Line it up, then wrap. It is stretched between the hem and neck heights, which distorts sleeves and hoods.</p>
@@ -671,7 +672,7 @@
           <p id="split-info" class="small muted"></p>
         </details>
       </section>
-      <section class="group-static points">
+      <section id="points-section" class="group-static points">
         <h2 class="panel-title">Positions</h2>
         <ul id="points"></ul>
       </section>

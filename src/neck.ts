@@ -6,7 +6,7 @@
 // part for printing.
 
 import type { Manifold as ManifoldT, CrossSection as CrossSectionT } from 'manifold-3d';
-import { fitAccessory, frameFromAxes, fromManifold, manifold, type FitProfile, type FitResult, type Placement } from './fit.ts';
+import { fitAccessory, frameFromAxes, fromManifold, manifold, scoped, type FitProfile, type FitResult, type Placement } from './fit.ts';
 import type { MagnetVoid } from './voids.ts';
 
 type V3 = [number, number, number];
@@ -60,7 +60,7 @@ export function forwardOf(profile: FitProfile): V3 {
 }
 
 /** Builds the band round the neck at the chosen height and works out where the accessory goes. */
-export async function makeNeckBand(goose: ManifoldT, profile: FitProfile, opts: NeckOptions): Promise<NeckBand> {
+async function makeNeckBandWork(goose: ManifoldT, profile: FitProfile, opts: NeckOptions): Promise<NeckBand> {
   const { Manifold, CrossSection } = await manifold();
   const warnings: string[] = [];
   const forward = forwardOf(profile);
@@ -133,7 +133,7 @@ export const SLOT_SKIN = 0.8;
  * when even a 1 mm tab will not fit. The band is returned as its own part,
  * with its tabs at the length used.
  */
-export async function fitOnNeck(goose: ManifoldT, accessory: ManifoldT, profile: FitProfile, band: NeckBand, placement: Omit<Placement, 'point' | 'pocket'>, opts: NeckOptions): Promise<FitResult & { band: ManifoldT; tabLength: number }> {
+async function fitOnNeckWork(goose: ManifoldT, accessory: ManifoldT, profile: FitProfile, band: NeckBand, placement: Omit<Placement, 'point' | 'pocket'>, opts: NeckOptions): Promise<FitResult & { band: ManifoldT; tabLength: number }> {
   const { Manifold } = await manifold();
   const against = goose.add(band.ring);
   const prof: FitProfile = { ...profile, points: { ...profile.points, neck: band.point } };
@@ -179,3 +179,7 @@ function extent(polys: [number, number][][], dir: V3): number {
   for (const p of polys) for (const [x, y] of p) { const d = x * dir[0] + y * dir[1]; lo = Math.min(lo, d); hi = Math.max(hi, d); }
   return hi - lo;
 }
+
+// each of these runs in a scope of its own, so the engine's memory for what it made on the way is given back (see scoped in fit.ts)
+export function makeNeckBand(...a: Parameters<typeof makeNeckBandWork>): ReturnType<typeof makeNeckBandWork> { return scoped(() => makeNeckBandWork(...a)) as ReturnType<typeof makeNeckBandWork>; }
+export function fitOnNeck(...a: Parameters<typeof fitOnNeckWork>): ReturnType<typeof fitOnNeckWork> { return scoped(() => fitOnNeckWork(...a)) as ReturnType<typeof fitOnNeckWork>; }

@@ -94,13 +94,22 @@ puts a handle on the garment where you click: drag its dot to slide that
 part of the fabric up, down or round the body (the fabric near it follows
 and both edges stay where they are), and switch on *Keep its shape* for a
 part that should lie on the body as it was made (a hood's lip, a pocket)
-while the stretch goes into the fabric round it. The older wrap,
+while the stretch goes into the fabric round it. The collar is the neck's
+by default (the garment goes on tilted, beak first); it can instead clear
+the head and beak either all round, which stretches the front, or with the
+room made behind the neck, which leaves the front as the model has it: the
+garment goes over the head held forward and slides back onto the neck.
+*Extra gap at the neck* widens the model's neck all round and *Spread the
+collar* opens out its top edge. A model loaded on the Clothing tab is a
+garment: it gets no magnet puck, and the magnet positions are put away
+while that tab is open. The older wrap,
 which re-seats the whole model on the body and leans it to the neck, is
 still there as the other choice. Either way the loaded model is shown
 where it will land and can be turned, shifted, cropped (a height band and
 the four sides) and lined up before fitting. Any garment can be split into
 two halves with small disc-magnet pockets along the seams, and a form-fit
-option lets the halves hug the chest and the tail. The
+option (shirts, the wrap and the natural fit alike) lets the halves hug
+the chest and the tail. The
 Magnet hole tab cuts a new hole where you click, open or embedded with the
 pause height reported, and exports the holed goose. The Paint tab (after
 a fit or a garment; with an accessory loaded but not fitted, opening it
@@ -156,8 +165,8 @@ position keeps its own placement, switch the mount layouts, prepare a PNG
 in the Prepare image dialog, puck a sword under and behind, fit a bow on
 the neck band, cut a hole; screenshots in `smoke-out/`); it needs
 Playwright with Chromium available. `npm run smoke:natural` does the same
-for the natural clothing fit (back open, back covered, grab handles,
-split, a set size, the wrap, saved and opened again, and a build from
+for the natural clothing fit (the load as a garment, back open, back covered, grab handles,
+split, form fit, the neck gap and the room behind the neck, a set size, the wrap, saved and opened again, and a build from
 before it).
 
 On the Accessory tab, a hollow model (a hat open underneath) can be filled
@@ -297,6 +306,10 @@ node src/cli.ts natural --garment hoodie.3mf --max-push 4 --out hoodie.natural.s
 node src/cli.ts natural --garment polo.3mf --bottom 40 --top 124 --plain 14,86,0.2 --max-push 4 --split sides
 # slide a part of the fabric: angle from the front (180 = the back), height on the goose, patch size, mm up, mm round, 1 to keep its shape
 node src/cli.ts natural --garment hoodie.3mf --handles "165,82,12,24,0,0" --out hoodie.natural.stl
+# a neck 4 mm wider over its top 30 mm, and the head's room made behind the neck so the front stays as modelled
+node src/cli.ts natural --garment turtleneck.3mf --max-push 999 --collar back --collar-gap 4 --neck-height 30
+# form fit in two halves
+node src/cli.ts natural --garment turtleneck.3mf --max-push 999 --form-fit --split sides
 # the older wrap: stretch the garment over the body from hem to neck and hollow it
 node src/cli.ts wrap --garment sweater.stl --hem 46 --neck 108 --out sweater.fitted.stl
 # line it up first: turn it, shift its axis, keep a height band, crop its sides (left,right,front,back)

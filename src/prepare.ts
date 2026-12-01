@@ -6,7 +6,7 @@
 // (a hat's crown) that follows the walls and stops short of the top.
 
 import type { CrossSection as CrossSectionT, Manifold as ManifoldT } from 'manifold-3d';
-import { manifold, rejoin } from './fit.ts';
+import { manifold, rejoin, scoped } from './fit.ts';
 
 export type Side = '-z' | '+z' | '-x' | '+x' | '-y' | '+y';
 
@@ -107,7 +107,7 @@ export function invertSimilarity(m: number[]): number[] {
   return r;
 }
 
-export async function prepareAccessory(raw: ManifoldT, opts: PrepareOptions): Promise<Prepared> {
+async function prepareAccessoryWork(raw: ManifoldT, opts: PrepareOptions): Promise<Prepared> {
   const { Manifold } = await manifold();
   let m = raw.rotate(SIDE_ROTATION[opts.down]);
   let transform = rotationMatrix(SIDE_ROTATION[opts.down]);
@@ -224,7 +224,7 @@ export function footprintPole(m: ManifoldT): [number, number] {
  * solid material round the origin, `diameter` plus 3 mm wide and `thickness`
  * plus 1.5 mm tall, for the pocket and its walls? Under 90% full means no.
  */
-export async function holdsMagnet(m: ManifoldT, diameter: number, thickness: number): Promise<boolean> {
+async function holdsMagnetWork(m: ManifoldT, diameter: number, thickness: number): Promise<boolean> {
   const { Manifold } = await manifold();
   const r = diameter / 2 + 1.5, h = thickness + 1.5;
   const probe = Manifold.cylinder(h, r, r, 48, false);
@@ -245,7 +245,7 @@ export async function holdsMagnet(m: ManifoldT, diameter: number, thickness: num
  * the walls. Returns the model lowered so the floor is at z = 0 with the fill
  * added, or null when there is no cavity.
  */
-export async function fillCavity(m: ManifoldT, depth: number): Promise<{ solid: ManifoldT; floor: number; depth: number; volume: number } | null> {
+async function fillCavityWork(m: ManifoldT, depth: number): Promise<{ solid: ManifoldT; floor: number; depth: number; volume: number } | null> {
   const { Manifold, CrossSection } = await manifold();
   const bb = m.boundingBox();
   const height = bb.max[2] - bb.min[2];
@@ -320,3 +320,8 @@ function containsOrigin(poly: number[][]): boolean {
   }
   return inside;
 }
+
+// each of these runs in a scope of its own, so the engine's memory for what it made on the way is given back (see scoped in fit.ts)
+export function prepareAccessory(...a: Parameters<typeof prepareAccessoryWork>): ReturnType<typeof prepareAccessoryWork> { return scoped(() => prepareAccessoryWork(...a)) as ReturnType<typeof prepareAccessoryWork>; }
+export function holdsMagnet(...a: Parameters<typeof holdsMagnetWork>): ReturnType<typeof holdsMagnetWork> { return scoped(() => holdsMagnetWork(...a)) as ReturnType<typeof holdsMagnetWork>; }
+export function fillCavity(...a: Parameters<typeof fillCavityWork>): ReturnType<typeof fillCavityWork> { return scoped(() => fillCavityWork(...a)) as ReturnType<typeof fillCavityWork>; }

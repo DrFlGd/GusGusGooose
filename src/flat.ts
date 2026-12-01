@@ -6,7 +6,7 @@
 // so it goes through prepare, fit, paint and export unchanged.
 
 import type { Manifold as ManifoldT, CrossSection as CrossSectionT } from 'manifold-3d';
-import { fromManifold, manifold, toManifoldTagged } from './fit.ts';
+import { fromManifold, manifold, scoped, toManifoldTagged } from './fit.ts';
 import type { Material } from './threemf-write.ts';
 import { bounds, pointInside, rectSize, signedArea, type Contour, type RGB } from './vendor/contour.ts';
 
@@ -71,7 +71,7 @@ const hex = (c: RGB) => '#' + c.map((v) => Math.max(0, Math.min(255, Math.round(
 const polys = (contours: Contour[]): [number, number][][] => contours.map((c) => { const p: [number, number][] = []; for (let i = 0; i < c.length; i += 2) p.push([c[i], c[i + 1]]); return p; });
 
 /** Builds the accessory. `design` comes from `traceImage` (pictures) or `svgDesign` (vector files). */
-export async function buildFlat(design: FlatDesign, opts: FlatOptions): Promise<FlatResult> {
+async function buildFlatWork(design: FlatDesign, opts: FlatOptions): Promise<FlatResult> {
   const { Manifold, CrossSection } = await manifold();
   const warnings: string[] = [];
   const src = design.silhouette.length ? design.silhouette : design.regions.flatMap((r) => r.contours);
@@ -236,3 +236,6 @@ export function cssColor(s: string): RGB {
   if (rgb) { const v = rgb[1].split(/[\s,]+/).map(Number); return [v[0] || 0, v[1] || 0, v[2] || 0]; }
   return [0, 0, 0];
 }
+
+// each of these runs in a scope of its own, so the engine's memory for what it made on the way is given back (see scoped in fit.ts)
+export function buildFlat(...a: Parameters<typeof buildFlatWork>): ReturnType<typeof buildFlatWork> { return scoped(() => buildFlatWork(...a)) as ReturnType<typeof buildFlatWork>; }
