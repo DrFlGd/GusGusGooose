@@ -22,7 +22,7 @@
 import type { Manifold as ManifoldT } from 'manifold-3d';
 import type { IndexedMesh } from './stl.ts';
 import type { MagnetVoid } from './voids.ts';
-import { finishFit, frameAt, grownGooseNear, manifold, pocketSize, type FitProfile, type FitResult, type PocketSpec, type V3 } from './fit.ts';
+import { finishFit, frameAt, grownGooseNear, manifold, pocketSize, scoped, type FitProfile, type FitResult, type PocketSpec, type V3 } from './fit.ts';
 
 export type FaceKind = 'mask' | 'mustache' | 'beard';
 
@@ -202,7 +202,7 @@ export interface FaceFitResult extends FitResult {
  * (plus the bill's own outline straight through for a mask with its front
  * cut out), and cuts the pocket.
  */
-export async function fitFace(goose: ManifoldT, accessory: ManifoldT, mesh: IndexedMesh, profile: FitProfile, bill: Bill, pl: FacePlacement): Promise<FaceFitResult> {
+async function fitFaceWork(goose: ManifoldT, accessory: ManifoldT, mesh: IndexedMesh, profile: FitProfile, bill: Bill, pl: FacePlacement): Promise<FaceFitResult> {
   const { Manifold } = await manifold();
   const magnet = profile.points.beak;
   if (!magnet) throw new Error('this character has no beak magnet');
@@ -376,3 +376,6 @@ const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[
 const unit = (a: V3): V3 => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
 const dist = (a: V3, b: V3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 const mean = (ps: V3[]): V3 => scale(ps.reduce((s, p) => add(s, p), [0, 0, 0] as V3), 1 / ps.length);
+
+// each of these runs in a scope of its own, so the engine's memory for what it made on the way is given back (see scoped in fit.ts)
+export function fitFace(...a: Parameters<typeof fitFaceWork>): ReturnType<typeof fitFaceWork> { return scoped(() => fitFaceWork(...a)) as ReturnType<typeof fitFaceWork>; }

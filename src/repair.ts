@@ -9,7 +9,7 @@
 
 import type { Manifold as ManifoldT } from 'manifold-3d';
 import type { IndexedMesh } from './stl.ts';
-import { manifold } from './fit.ts';
+import { manifold, scoped } from './fit.ts';
 
 export interface RepairOptions {
   /** grid pitch, mm; default from the model's size (about 1/160 of its longest side, 0.4 to 1.5 mm) */
@@ -129,7 +129,7 @@ export function rasterise(mesh: IndexedMesh, v: number) {
  * blurred once so the surface is not stepped, and the level set is pulled
  * back by a fraction of a voxel so the result is not fatter than the input.
  */
-export async function voxelRebuild(mesh: IndexedMesh, opts: RepairOptions = {}): Promise<{ solid: ManifoldT; voxel: number }> {
+async function voxelRebuildWork(mesh: IndexedMesh, opts: RepairOptions = {}): Promise<{ solid: ManifoldT; voxel: number }> {
   const { Manifold } = await manifold();
   const P = mesh.positions;
   let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
@@ -167,3 +167,6 @@ export async function voxelRebuild(mesh: IndexedMesh, opts: RepairOptions = {}):
   const solid = Manifold.levelSet(sample as (p: [number, number, number]) => number, bounds, v, 0).simplify(0.3 * v);
   return { solid, voxel: v };
 }
+
+// each of these runs in a scope of its own, so the engine's memory for what it made on the way is given back (see scoped in fit.ts)
+export function voxelRebuild(...a: Parameters<typeof voxelRebuildWork>): ReturnType<typeof voxelRebuildWork> { return scoped(() => voxelRebuildWork(...a)) as ReturnType<typeof voxelRebuildWork>; }

@@ -15,7 +15,7 @@
 
 import type { CrossSection as CrossSectionT, Manifold as ManifoldT } from 'manifold-3d';
 import type { IndexedMesh } from './stl.ts';
-import { fromManifold, fromManifoldTagged, manifold, toManifold, toManifoldTagged } from './fit.ts';
+import { fromManifold, fromManifoldTagged, manifold, scoped, scopedNow, toManifold, toManifoldTagged } from './fit.ts';
 
 export interface BodyProfile {
   /** axis position */
@@ -48,7 +48,7 @@ export interface GarmentOptions {
    * beak, so it drops straight on, at the cost of a front wall that stands
    * well off the chest.
    */
-  collar?: 'tilt' | 'drop';
+  collar?: 'tilt' | 'drop' | 'back';
   /** extra gap around the neck at the collar, mm */
   collarGap?: number;
   /** open the collar out from the neck and chest by this much, mm, blended in over the top `neckSpreadHeight` mm of the garment */
@@ -379,7 +379,7 @@ function sliceCentroid(goose: ManifoldT, zs: number[]): [number, number, number]
 }
 
 /** The shear that puts the neck's centre at the collar straight above the body's centre at the hem (scaled by `axisToNeck`). */
-export function neckShear(goose: ManifoldT, o: GarmentOptions): Shear {
+function neckShearWork(goose: ManifoldT, o: GarmentOptions): Shear {
   const lean = o.axisToNeck ?? 1;
   if (!lean) return { sx: 0, sy: 0, z0: o.hem };
   const zs = (a: number, b: number, n: number) => Array.from({ length: n }, (_, i) => a + ((b - a) * (i + 0.5)) / n);
@@ -414,8 +414,11 @@ export function shearManifold(m: ManifoldT, s: Shear, sign: 1 | -1): ManifoldT {
   return m.transform([1, 0, 0, 0, 0, 1, 0, 0, a, b, 1, 0, -a * s.z0, -b * s.z0, 0, 1]);
 }
 
+/** 'back' (the head's room made behind the neck) is the natural fit's; a shirt or a wrapped model gets the plain drop-on collar for it */
+const dropsOn = (c: GarmentOptions['collar']) => c === 'drop' || c === 'back';
+
 /** The space a garment between hem and neck must leave for the goose, and the collar opening. Measured in the sheared frame (see `shear`). */
-export function cavityProfile(goose: ManifoldT, opts: Partial<GarmentOptions> = {}): Cavity {
+function cavityProfileWork(goose: ManifoldT, opts: Partial<GarmentOptions> = {}): Cavity {
   const o = { ...DEFAULT_GARMENT, ...opts };
   const dz = o.dz ?? 1, nTheta = o.nTheta ?? 144;
   const shear = neckShear(goose, o);
@@ -436,7 +439,7 @@ export function cavityProfile(goose: ManifoldT, opts: Partial<GarmentOptions> = 
     swept = { ...swept, r };
     if (o.smooth) swept = maxProfile(smoothProfile(envelopeProfile(swept, o.smooth, dz), o.smooth), swept);
   } else {
-    swept = o.collar === 'drop' ? clipProfile(full, o.hem, o.neck) : sweepDown(clipProfile(p, o.hem, o.neck));
+    swept = dropsOn(o.collar) ? clipProfile(full, o.hem, o.neck) : sweepDown(clipProfile(p, o.hem, o.neck));
     if (o.smooth) swept = maxProfile(sweepDown(smoothProfile(envelopeProfile(swept, o.smooth, dz), o.smooth)), swept);
   }
   let inner = offsetProfile(swept, o.clearance);
@@ -454,12 +457,12 @@ export function cavityProfile(goose: ManifoldT, opts: Partial<GarmentOptions> = 
   const top = inner.r[inner.r.length - 1];
   const hole = new Float32Array(nTheta);
   for (let i = 0; i < nTheta; i++) {
-    const want = o.collar === 'drop' ? headProjection[i] + o.clearance : Math.min(top[i], headProjection[i] + o.clearance);
+    const want = dropsOn(o.collar) ? headProjection[i] + o.clearance : Math.min(top[i], headProjection[i] + o.clearance);
     hole[i] = Math.min(top[i], Math.max(neckSlice[i] + o.clearance + (o.collarGap ?? 0), want));
   }
   const neckRing = Float32Array.from(neckSlice, (v) => v + o.clearance + (o.collarGap ?? 0));
   const raw = clipProfile(p, o.hem, o.neck);
-  const neckSpan: [number, number] = o.collar === 'drop' ? [o.neck, goose.boundingBox().max[2]] : [o.neck, o.neck + 6];
+  const neckSpan: [number, number] = dropsOn(o.collar) ? [o.neck, goose.boundingBox().max[2]] : [o.neck, o.neck + 6];
   // the front is the body's centre line toward the head (the goose sits a little yawed in its project), not plain -y
   const front = (o.front !== undefined ? (o.front * Math.PI) / 180 : p.bodyDir ?? (leaning ? Math.atan2(shear.sy, shear.sx) : p.headDir) ?? -Math.PI / 2) + ((o.frontOffset ?? 0) * Math.PI) / 180;
   return { swept, inner, hole, headProjection, centre: [p.cx, p.cy], front, neckRing, raw, neckSpan, shear };
@@ -513,7 +516,7 @@ async function orient(m: IndexedMesh): Promise<ManifoldT> {
  * Where the wall is thinner than the magnet needs, a round pad is added on
  * the outside of the seam first.
  */
-export async function splitGarment(solid: ManifoldT, cav: Pick<Cavity, 'centre' | 'front' | 'shear'>, o: GarmentOptions, warnings: string[]): Promise<{ solid: ManifoldT; parts: ManifoldT[] }> {
+async function splitGarmentWork(solid: ManifoldT, cav: Pick<Cavity, 'centre' | 'front' | 'shear'>, o: GarmentOptions, warnings: string[]): Promise<{ solid: ManifoldT; parts: ManifoldT[] }> {
   const { Manifold, CrossSection } = await manifold();
   const axis = [cav.shear.sx, cav.shear.sy, 1];
   const along = o.split === 'sides' ? [Math.cos(cav.front), Math.sin(cav.front), 0] : [-Math.sin(cav.front), Math.cos(cav.front), 0];
@@ -600,7 +603,7 @@ function aboveBodyCutter(cav: Cavity, o: GarmentOptions, t: number): IndexedMesh
 }
 
 /** A shirt, sweater or coat: a shell that follows the goose between hem and neck. */
-export async function contourGarment(goose: ManifoldT, opts: Partial<GarmentOptions> = {}): Promise<GarmentResult> {
+async function contourGarmentWork(goose: ManifoldT, opts: Partial<GarmentOptions> = {}): Promise<GarmentResult> {
   const o = { ...DEFAULT_GARMENT, ...opts };
   if (o.neck - o.hem < 3 * (o.dz ?? 1) + o.thickness) throw new Error('neck must be above the hem');
   const { Manifold } = await manifold();
@@ -705,7 +708,7 @@ export async function contourGarment(goose: ManifoldT, opts: Partial<GarmentOpti
   if (Math.min(...hemR) < t) warnings.push('the hem touches the axis; raise the hem');
   const holeW = 2 * Math.max(...cav.hole), headW = 2 * Math.max(...cav.headProjection);
   const tight = cav.hole.some((h, i) => h < cav.headProjection[i] + o.clearance - 1e-6);
-  const note = o.collar === 'drop' ? 'drops straight on' : tight ? 'goes on tilted, beak first through the neckline' : 'drops straight on';
+  const note = dropsOn(o.collar) ? 'drops straight on' : tight ? 'goes on tilted, beak first through the neckline' : 'drops straight on';
   return { mesh: result, solid, faceMaterial, centre: cav.centre, inner: cav.inner, parts, warnings: [...warnings, `collar up to ${holeW.toFixed(0)} mm across (head and beak project ${headW.toFixed(0)} mm): ${note}`] };
 }
 
@@ -799,7 +802,7 @@ export function radialExtents(polys: [number, number][][], cx: number, cy: numbe
 }
 
 /** The model's mean radius about an axis, over its height: what the wrap scales to the body's mean radius. */
-export function garmentMeanRadius(garment: ManifoldT, cx: number, cy: number): number {
+function garmentMeanRadiusWork(garment: ManifoldT, cx: number, cy: number): number {
   const bb = garment.boundingBox();
   const p = bodyProfile(garment, bb.min[2] + 0.1, Math.max(0.5, (bb.max[2] - bb.min[2]) / 24), 72, [cx, cy]);
   let sum = 0, n = 0;
@@ -808,7 +811,7 @@ export function garmentMeanRadius(garment: ManifoldT, cx: number, cy: number): n
 }
 
 /** The model after the floor, the chosen band and the side crops are cut, and where its axis is. */
-export function trimGarment(garment: ManifoldT, o: Partial<WrapOptions>, warnings: string[] = []) {
+function trimGarmentWork(garment: ManifoldT, o: Partial<WrapOptions>, warnings: string[] = []) {
   const floor = o.floor === undefined || o.floor === 'auto' ? floorHeight(garment) : o.floor;
   if (floor > 0) {
     garment = garment.trimByPlane([0, 0, 1], garment.boundingBox().min[2] + floor + 0.2);
@@ -837,7 +840,7 @@ export function trimGarment(garment: ManifoldT, o: Partial<WrapOptions>, warning
 /** An affine preview of where the wrap puts the model: column-major 4x4 matrix in the goose's frame (the real wrap also bends it to the body). */
 export interface WrapFrame { matrix: number[]; widthScale: number; heightScale: number; turn: number; shear: Shear }
 
-export function wrapFrame(garment: ManifoldT, cav: Cavity, opts: Partial<WrapOptions> = {}): WrapFrame {
+function wrapFrameWork(garment: ManifoldT, cav: Cavity, opts: Partial<WrapOptions> = {}): WrapFrame {
   const o = { ...DEFAULT_GARMENT, mode: 'auto' as const, keepTop: 0, floor: 'auto' as const, ...opts };
   const { bb, gcx, gcy } = trimGarment(garment, o, []);
   const turn = cav.front + Math.PI / 2 + ((o.garmentTurn ?? 0) * Math.PI) / 180;
@@ -859,7 +862,7 @@ export function wrapFrame(garment: ManifoldT, cav: Cavity, opts: Partial<WrapOpt
 }
 
 /** Height of a closed floor at the bottom of a model, 0 if it is open underneath. */
-export function floorHeight(garment: ManifoldT): number {
+function floorHeightWork(garment: ManifoldT): number {
   const bb = garment.boundingBox();
   const h = bb.max[2] - bb.min[2];
   // the floor ends where the cavity starts: the section is no longer one filled disc (a hole appears, or it is well short of
@@ -879,7 +882,7 @@ export function floorHeight(garment: ManifoldT): number {
  * centred on its axis) over the goose between hem and neck, then hollows it
  * with the drop-on solid so it slides over the head.
  */
-export async function wrapGarment(garment: ManifoldT, goose: ManifoldT, opts: Partial<WrapOptions> = {}): Promise<GarmentResult & { mode: 'shell' | 'solid' }> {
+async function wrapGarmentWork(garment: ManifoldT, goose: ManifoldT, opts: Partial<WrapOptions> = {}): Promise<GarmentResult & { mode: 'shell' | 'solid' }> {
   const o = { ...DEFAULT_GARMENT, mode: 'auto' as const, keepTop: 0, floor: 'auto' as const, ...opts };
   const { Manifold } = await manifold();
   const cav = cavityProfile(goose, o);
@@ -1020,3 +1023,14 @@ export async function wrapGarment(garment: ManifoldT, goose: ManifoldT, opts: Pa
   const out = o.tags ? fromManifoldTagged(result, o.tags.firstID, o.tags.count, o.tags.fallback ?? 0) : { mesh: fromManifold(result), faceMaterial: undefined };
   return { mesh: out.mesh, faceMaterial: out.faceMaterial, solid: result, centre: [inner.cx, inner.cy], inner, parts, warnings, mode };
 }
+
+// each of these runs in a scope of its own, so the engine's memory for what it made on the way is given back (see scoped in fit.ts)
+export function contourGarment(...a: Parameters<typeof contourGarmentWork>): ReturnType<typeof contourGarmentWork> { return scoped(() => contourGarmentWork(...a)) as ReturnType<typeof contourGarmentWork>; }
+export function wrapGarment(...a: Parameters<typeof wrapGarmentWork>): ReturnType<typeof wrapGarmentWork> { return scoped(() => wrapGarmentWork(...a)) as ReturnType<typeof wrapGarmentWork>; }
+export function splitGarment(...a: Parameters<typeof splitGarmentWork>): ReturnType<typeof splitGarmentWork> { return scoped(() => splitGarmentWork(...a)) as ReturnType<typeof splitGarmentWork>; }
+export function cavityProfile(...a: Parameters<typeof cavityProfileWork>): ReturnType<typeof cavityProfileWork> { return scopedNow(() => cavityProfileWork(...a)); }
+export function wrapFrame(...a: Parameters<typeof wrapFrameWork>): ReturnType<typeof wrapFrameWork> { return scopedNow(() => wrapFrameWork(...a)); }
+export function trimGarment(...a: Parameters<typeof trimGarmentWork>): ReturnType<typeof trimGarmentWork> { return scopedNow(() => trimGarmentWork(...a)); }
+export function floorHeight(...a: Parameters<typeof floorHeightWork>): ReturnType<typeof floorHeightWork> { return scopedNow(() => floorHeightWork(...a)); }
+export function garmentMeanRadius(...a: Parameters<typeof garmentMeanRadiusWork>): ReturnType<typeof garmentMeanRadiusWork> { return scopedNow(() => garmentMeanRadiusWork(...a)); }
+export function neckShear(...a: Parameters<typeof neckShearWork>): ReturnType<typeof neckShearWork> { return scopedNow(() => neckShearWork(...a)); }

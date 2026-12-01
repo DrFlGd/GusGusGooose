@@ -69,6 +69,11 @@ console.log('1.', JSON.stringify(panel));
 check(panel.fit === 'natural' && panel.natural && !panel.wrap && panel.push && panel.button === 'Fit loaded model', 'the natural fit is not the default for a loaded model');
 await page.waitForTimeout(600);
 await page.screenshot({ path: join(out, 'natural-1-placed.png') });
+// it is a garment: no accessory prompt, no puck under it, and no list of magnet positions beside it
+const asGarment = await page.evaluate(() => ({ status: document.getElementById('status').textContent, points: !document.getElementById('points-section').classList.contains('hidden') }));
+console.log('1b.', JSON.stringify(asGarment));
+check(asGarment.status.includes('loaded as a garment') && !/[Pp]uck|Place it, then Fit/.test(asGarment.status), `the status is the accessory's: ${asGarment.status}`);
+check(!asGarment.points, 'the magnet positions still show on the Clothing tab');
 
 // 2. back open: the wall is opened where the goose comes through
 const open = await fit();
@@ -137,6 +142,23 @@ await page.selectOption('#cloth-split', 'sides');
 const split = await fit();
 console.log('4.', split);
 check(split.includes('split into 2 halves'), 'the natural fit was not split');
+// 4b. form fit with the halves, the neck 3 mm wider, and the head's room behind the neck: all three reach the natural fit
+await page.check('#cloth-form-fit');
+await page.fill('#cloth-gap', '3');
+await page.dispatchEvent('#cloth-gap', 'input');
+const formed = await fit();
+console.log('4b.', formed);
+check(formed.includes('split into 2 halves') && !formed.includes('cannot slide on') && formed.includes('neck 3 mm wider all round'), 'form fit or the neck gap did not reach the natural fit');
+await page.uncheck('#cloth-form-fit');
+await page.selectOption('#cloth-split', 'none');
+await page.selectOption('#cloth-collar', 'back');
+const behind = await fit();
+console.log('4c.', behind);
+check(behind.includes('behind the neck'), 'the room behind the neck was not made');
+await page.screenshot({ path: join(out, 'natural-4c-room-behind.png') });
+await page.selectOption('#cloth-collar', 'tilt');
+await page.fill('#cloth-gap', '1');
+await page.dispatchEvent('#cloth-gap', 'input');
 await page.selectOption('#cloth-split', 'none');
 
 // 5. a set size and a higher seat move the ghost and the fit

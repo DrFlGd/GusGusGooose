@@ -11,7 +11,7 @@ import { parseStl, type IndexedMesh } from './stl.ts';
 import { parseObj } from './obj.ts';
 import { parse3mfProject, transformMesh, type Part } from './threemf-parse.ts';
 import { bakePaint, cloneTree, forEachLeaf, type PaintNode } from './paint-tree.ts';
-import { fromManifold, manifold, toManifold, toManifoldTagged } from './fit.ts';
+import { fromManifold, manifold, scoped, toManifold, toManifoldTagged } from './fit.ts';
 import { voxelRebuild, type RepairOptions } from './repair.ts';
 import type { Material } from './threemf-write.ts';
 
@@ -70,6 +70,8 @@ export async function loadModel(name: string, data: ArrayBuffer | Uint8Array, op
   const repaired = { parts: 0, voxel: 0 };
   if (ext === '.3mf') {
     const { parts, colours, names } = await parse3mfProject(data);
+    // from here on only the engine is waited on, so what is made on the way can be given back (see `scoped`)
+    return scoped(async () => {
     const { Manifold } = await manifold();
     const printed = parts.filter((p) => p.kind !== 'modifier');
     const slots = usedSlots(printed);
@@ -118,12 +120,13 @@ export async function loadModel(name: string, data: ArrayBuffer | Uint8Array, op
     if (holes.length) solid = solid.subtract(Manifold.union(holes));
     const fallback = materials ? faceCounts.indexOf(Math.max(...faceCounts)) : undefined;
     return { solid, parts: solids.length, triangles, repaired: repaired.parts ? repaired : undefined, materials, firstID: materials ? firstID : undefined, fallback };
+    });
   }
   let mesh: IndexedMesh;
   if (ext === '.obj') mesh = parseObj(new TextDecoder().decode(data instanceof Uint8Array ? data : new Uint8Array(data)));
   else if (ext === '.stl') mesh = parseStl(data);
   else throw new Error(`unsupported model format ${ext || name}; use STL, OBJ or 3MF`);
-  const solid = await solidOf(mesh, opts, repaired);
+  const solid = await scoped(() => solidOf(mesh, opts, repaired));
   return { solid, parts: 1, triangles: mesh.triangles.length / 3, repaired: repaired.parts ? repaired : undefined };
 }
 

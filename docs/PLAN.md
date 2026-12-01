@@ -239,6 +239,49 @@ the neck's, so the garment goes on tilted, beak first, as shirts do; the
 another direction are the plan for other clothing: forward for aprons and
 masks, none for shoes.
 
+**The neck, the head's way in, and form fit (Jerred, 2026-12-01).** Three
+things the natural fit did not take from the settings above it, which made
+them look broken:
+
+- *Extra gap at the neck* and *Spread the collar* now act on the seat: its
+  top rows (the spread's height, measured down from the model's top edge)
+  grow all round by the gap, and open out to the spread at the very top.
+  Room made this way is always eased, never cut open, so the collar stays.
+- The collar that clears the head has a second form, *room behind the
+  neck*. Dropping straight on needs the head's and beak's whole outline
+  round the neck, which pushes the front out to the beak's tip. Instead the
+  garment is held forward by the head's overhang (28 mm on the goose) while
+  it comes down over the head, then slides back onto the neck: the seat is
+  the union of the head moved back by that much, the neck ring swept along
+  the slide, and the body below, so all the extra room is behind the neck
+  and the front is the model's own. Checked by moving the fitted garment
+  along that path against the goose (`passage` in the result says how far
+  forward and how high the slide is).
+- *Form fit* follows the body as it is at each height instead of the
+  swept-down seat, so the wall is eased only where the body is at that
+  height and tucks in under the tail; with the split it comes in halves.
+  The axis runs through the neck, which low down is outside the body's
+  section, so directions that meet no body stay empty (`bodyEnvelope`).
+
+A model loaded on the Clothing tab is a garment: no puck is added under it
+(the puck was being fitted along with it), the status says what to do next
+there, and the Positions list and magnet markers are hidden on that tab.
+Opening the Accessory tab with nothing fitted turns it back into an
+accessory.
+
+**The engine's memory (2026-12-01).** Manifold's solids live in the WASM
+heap and are only given back when their handle is deleted; left to the
+garbage collector that comes far too late for a million-triangle garment,
+whose second or third fit hit the 4 GB limit ("memory access out of
+bounds", "table index is out of bounds"). Every pipeline now runs in a
+scope (`scoped`, `scopedNow` in `src/fit.ts`) that deletes whatever it made
+on the way and keeps only the solids its result holds; the app releases a
+solid when it replaces it (`retire`). Rules: a scope must wait on nothing
+but the engine (no timers, no files), and a result that is only looked at
+(a cropped copy for a preview) is released by whoever asked for it.
+`window.engineHandles()` in the app's console counts solids made, given
+back, and made outside any scope.
+
 **Split halves (Jerred, 2026-11-03).** Any garment can be cut in two along
 a plane through the leaned axis, left/right or front/back, with disc-magnet
 pockets (3 x 1 mm by default, 0.3 mm of play) facing each other across each
@@ -728,6 +771,20 @@ their mount is turned off and the holder takes over.
 
 Tests: `test/face.test.ts` (stand-in shapes in `test/face-standins.ts`, only
 for the tests); `node scripts/face-smoke.ts` after `npx vite build`.
+
+## Backlog
+
+- **Retire the old wrap (Jerred, 2026-12-01).** The natural fit may replace
+  the wrap completely. Before it goes: move what only the wrap has (the
+  liner, *Keep the top in proportion*) to the natural fit or drop it, decide
+  what a build saved with the wrap does when opened (it opens with the wrap
+  today), and take the wrap's fields and the *Fit* choice out of the Clothing
+  tab. Shirts made in the app share the wrap's cavity code and stay.
+- **Hem and neck heights for the natural fit (Jerred, 2026-12-01).** The
+  natural fit seats a model by its own *Sits from ... up to* fields; the hem
+  and neck heights (and their two rings on the goose) only act on shirts and
+  the wrap. Letting them set where a loaded model's hem and neck land would
+  make the rings mean the same thing for every garment.
 
 ## Still needed from Jerred
 

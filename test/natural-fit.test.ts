@@ -124,3 +124,81 @@ test('a held patch keeps its own size where the wall round it is drawn out, and 
   const stretched = apart(pushed.solid), kept = apart(held.solid);
   assert.ok(stretched > 11.2 && Math.abs(kept - 10) < 0.8, `the pins are ${kept.toFixed(1)} mm apart held and ${stretched.toFixed(1)} mm pushed`);
 });
+
+// a plain collar: a ring 16 mm tall, 9 mm inside (the neck is 7) and 3 mm thick, standing round the neck under the head
+async function collar() {
+  const { Manifold } = await manifold();
+  return Manifold.cylinder(16, 12, 12, 96, false).subtract(Manifold.cylinder(18, 9, 9, 96, false).translate(0, 0, -1));
+}
+// how much of a solid lies within `r` of the neck's axis
+async function withinNeck(solid: Awaited<ReturnType<typeof collar>>, r: number) {
+  const { Manifold } = await manifold();
+  return solid.intersect(Manifold.cylinder(300, r, r, 96, false).translate(0, -20, 0)).volume();
+}
+const ON_NECK = { size: 1, bottom: 80, top: 200, floor: 0, maxPush: Infinity };
+
+test('the gap at the neck widens the collar all round; the spread opens only its top', async () => {
+  const goose = await bird(), g = await collar();
+  const plain = await naturalFit(g, goose, ON_NECK);
+  assert.equal(plain.mostNeeded, 0);
+  // 9 mm inside: a third of the wall is within 10 mm of the axis
+  assert.ok(await withinNeck(plain.solid, 10) > 250);
+  const wide = await naturalFit(g, goose, { ...ON_NECK, collarGap: 3, neckSpreadHeight: 16 });
+  assert.equal(wide.solid.status(), 'NoError');
+  // the neck (7) and its clearance (0.4) and the gap (3): nothing is left inside 10.3 mm, at any height
+  assert.ok(await withinNeck(wide.solid, 10.3) < 1, `${await withinNeck(wide.solid, 10.3)} mm³ left inside the gap`);
+  assert.ok(wide.notes.some((n) => /3 mm wider all round/.test(n)), wide.notes.join(' | '));
+  // the spread: wider at the top edge than at the bottom, which stays as it was
+  const spread = await naturalFit(g, goose, { ...ON_NECK, neckSpread: 4, neckSpreadHeight: 8 });
+  const { Manifold } = await manifold();
+  const band = (s: typeof spread.solid, z: number) => s.intersect(Manifold.cube([100, 100, 2], true).translate(0, -20, z));
+  assert.ok(await withinNeck(band(plain.solid, 94.5), 10.2) > 100);
+  assert.ok(await withinNeck(band(spread.solid, 94.5), 10.2) < 1, `the top edge is opened out (${await withinNeck(band(spread.solid, 94.5), 10.2)} mm³ left)`);
+  const [low, lowPlain] = [await withinNeck(band(spread.solid, 81.5), 11), await withinNeck(band(plain.solid, 81.5), 11)];
+  assert.ok(Math.abs(low - lowPlain) < 0.1 * lowPlain, `the bottom edge is as it was (${low} against ${lowPlain} mm³)`);
+});
+
+test('the head\'s room behind the neck: the front stays where the model put it, and the collar still goes on over the head', async () => {
+  const goose = await bird(), g = await collar();
+  const plain = await naturalFit(g, goose, ON_NECK);
+  const drop = await naturalFit(g, goose, { ...ON_NECK, collar: 'drop' });
+  const back = await naturalFit(g, goose, { ...ON_NECK, collar: 'back' });
+  assert.equal(back.solid.status(), 'NoError');
+  assert.equal(back.solid.decompose().length, 1);
+  const front = (r: typeof plain) => r.solid.boundingBox().min[1], rear = (r: typeof plain) => r.solid.boundingBox().max[1];
+  // dropping straight on pushes the front out to the beak's tip; with the room behind, the front is the model's own
+  assert.ok(front(drop) < front(plain) - 10, `drop-on front at ${front(drop)}`);
+  assert.ok(Math.abs(front(back) - front(plain)) < 0.3, `front at ${front(back)} against ${front(plain)}`);
+  assert.ok(rear(back) > rear(plain) + 10, `back at ${rear(back)}`);
+  // the way on: held forward by `forward` it comes down over the head to `lift` above its seat, slides back there, and drops
+  assert.ok(back.passage && back.passage.forward > 10 && back.passage.lift > 5);
+  const { forward, lift, front: way } = back.passage!;
+  const caught = (t: number, up: number) => back.solid.translate(t * Math.cos(way), t * Math.sin(way), up).intersect(goose).volume();
+  for (let up = lift; up <= 70; up += 5) assert.ok(caught(forward, up) < 1, `held forward, ${up} mm up: caught by ${caught(forward, up)} mm³`);
+  for (let t = 0; t <= forward; t += forward / 6) assert.ok(caught(t, lift) < 1, `sliding back, ${t.toFixed(1)} mm forward: caught by ${caught(t, lift)} mm³`);
+  for (let up = 0; up <= lift; up += lift / 6) assert.ok(caught(0, up) < 1, `dropping, ${up.toFixed(1)} mm up: caught by ${caught(0, up)} mm³`);
+  // the plain collar does not pass the head at all
+  assert.ok(plain.solid.translate(0, 0, 30).intersect(goose).volume() > 50);
+});
+
+test('form fit follows the body under its widest part, clear of it, and splits into halves', async () => {
+  const goose = await bird(), { Manifold } = await manifold();
+  // a tube round the lower half of the body, which narrows below z = 40
+  const g = Manifold.cylinder(40, 26, 26, 96, false).subtract(Manifold.cylinder(42, 22, 22, 96, false).translate(0, 0, -1));
+  const o = { size: 1, bottom: 12, floor: 0, maxPush: Infinity };
+  const drop = await naturalFit(g, goose, o);
+  const form = await naturalFit(g, goose, { ...o, formFit: true });
+  assert.equal(form.solid.status(), 'NoError');
+  assert.ok(form.solid.intersect(goose).volume() < 2);
+  assert.ok(form.notes.some((n) => /cannot slide on/.test(n)));
+  // near the bottom edge the drop-on wall stands out as far as the body's widest; the form fit stays in with the body
+  const low = (r: typeof drop) => r.solid.intersect(Manifold.cube([200, 200, 6], true).translate(0, 0, 16)).boundingBox();
+  assert.ok(low(form).max[1] < low(drop).max[1] - 4, `back at ${low(form).max[1]} against ${low(drop).max[1]}`);
+  assert.ok(low(form).max[0] < low(drop).max[0] - 2.5, `side at ${low(form).max[0]} against ${low(drop).max[0]}`);
+  // it cannot come off upward in one piece, which is the point
+  assert.ok(form.solid.translate(0, 0, 20).intersect(goose).volume() > 50);
+  const halves = await naturalFit(g, goose, { ...o, formFit: true, split: 'sides' });
+  assert.equal(halves.parts?.length, 2);
+  for (const h of halves.parts!) assert.ok(h.intersect(goose).volume() < 2);
+  assert.ok(!halves.notes.some((n) => /cannot slide on/.test(n)));
+});

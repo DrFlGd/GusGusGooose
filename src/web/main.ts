@@ -7,7 +7,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import type { Manifold as ManifoldT } from 'manifold-3d';
 import { parseStl, serializeStl, type IndexedMesh } from '../stl.ts';
-import { DEFAULT_PROFILE, pocketSize, fitAccessory, frameAt, fromManifold, fromManifoldTagged, manifold, placementMatrix, spinToward, standFrame, surfaceUp, toManifold, toManifoldTagged, type FitProfile, type FitResult, type Placement } from '../fit.ts';
+import { DEFAULT_PROFILE, pocketSize, fitAccessory, frameAt, fromManifold, fromManifoldTagged, handleCounts, handlesIn, manifold, placementMatrix, release, spinToward, standFrame, surfaceUp, toManifold, toManifoldTagged, type FitProfile, type FitResult, type Placement } from '../fit.ts';
 import { loadModel } from '../load-model.ts';
 import { DEFAULT_PREPARE, holdsMagnet, prepareAccessory, type PrepareOptions, type Side } from '../prepare.ts';
 import { buildFlat, cssColor, DEFAULT_FLAT, svgDesign, type FlatDesign, type FlatOptions } from '../flat.ts';
@@ -227,6 +227,9 @@ let gooseFallback = 0;
 let character: Character = CHARACTERS.goose;
 // the loaded model before preparation, and how it is prepared
 let rawModel: ManifoldT | null = null;
+/** the generated base and the decoration loaded for it (the Base panel) */
+let baseManifold: ManifoldT | null = null;
+let decorationManifold: ManifoldT | null = null;
 let rawName = '';
 // the loaded model's own colours (a 3MF's filament slots and paint), tracked through booleans as Manifold runs
 let modelTags: { firstID: number; count: number; fallback: number } | null = null;
@@ -304,12 +307,14 @@ async function loadCharacter(id: string) {
   renderGooseColours();
   status('Starting geometry engine…');
   const { Manifold } = await manifold();
+  const former = gooseManifold;
   if (gooseFaceMaterial) {
     gooseFirstID = Manifold.reserveIDs(gooseMaterials.length);
     gooseManifold = await toManifoldTagged(gooseMesh, gooseFaceMaterial, gooseFirstID);
   } else {
     gooseManifold = await toManifold(gooseMesh);
   }
+  retire(former); // the character shown before
   applyCharacterUi();
   // the positions belong to the character: start again from its first one
   neckBand = null; neckKey = '';
@@ -566,6 +571,8 @@ const POINT_WIDTH: Record<string, number> = { head: 25, left_wing: 40, right_win
 const IMAGE_FILE = /\.(png|jpe?g|gif|webp|bmp|svg)$/i;
 
 let loadSerial = 0;
+/** What the loaded model is for: a garment (loaded on the Clothing tab) gets no puck and none of the accessory's prompts. */
+let modelUse: 'accessory' | 'garment' = 'accessory';
 /** Loads a model as the accessory; from the Clothing tab (`stay`) it is shown there as the wrap ghost instead of switching tabs. */
 async function loadFile(file: File, stay = false, before?: () => void) {
   if (IMAGE_FILE.test(file.name)) return loadFlat(file);
@@ -578,7 +585,9 @@ async function loadFile(file: File, stay = false, before?: () => void) {
     const voxel = $<HTMLInputElement>('repair-voxel').value;
     const bytes = new Uint8Array(await file.arrayBuffer());
     loaded = await loadModel(file.name, bytes.slice().buffer, { repair: $<HTMLInputElement>('repair-import').checked, voxel: voxel === '' ? undefined : Number(voxel) });
+    const before = rawModel;
     rawModel = loaded.solid;
+    retire(before);
     rawName = file.name;
     sourceFile = { name: file.name, bytes };
     preparedKey = '';
@@ -605,7 +614,8 @@ async function loadFile(file: File, stay = false, before?: () => void) {
   loadSerial++;
   $('prepare-controls').classList.remove('hidden');
   $<HTMLButtonElement>('wrap-garment').disabled = false;
-  if (!(stay && tab === 'clothing')) setTab('accessory');
+  modelUse = stay && tab === 'clothing' ? 'garment' : 'accessory';
+  if (modelUse === 'accessory') setTab('accessory');
   resetPositions(); // a new model starts every position afresh
   before?.(); // reopening a saved build puts its settings back here, before the first prepare
   await applyPrepare();
@@ -625,6 +635,7 @@ function clearModel() {
   currentBuild = null;
   updateLibraryButtons();
   carry = null;
+  const gone = [rawModel, accessoryManifold, baseManifold];
   rawModel = null;
   rawName = '';
   sourceFile = null;
@@ -636,6 +647,7 @@ function clearModel() {
   baseManifold = null;
   accessoryManifold = null;
   accessoryPrep = null;
+  retire(gone);
   updatePaintButton();
   accessoryMesh = null;
   garmentParts = null;
@@ -681,7 +693,8 @@ async function applyPrepare() {
   const fillDepth = Number($<HTMLInputElement>('prep-fill').value);
   prep.fill = fillDepth > 0 ? fillDepth : undefined;
   // the puck: always, never, or when the model on its own has no room for the pocket at the magnet; under the model or behind it
-  const puckMode = activePoint === 'neck' || isFace(activePoint) ? 'never' : $<HTMLSelectElement>('prep-puck').value;
+  const garment = modelUse === 'garment';
+  const puckMode = garment || activePoint === 'neck' || isFace(activePoint) ? 'never' : $<HTMLSelectElement>('prep-puck').value;
   const magnet = magnetSize();
   const attach = $<HTMLSelectElement>('prep-puck-attach').value as 'under' | 'behind';
   const puck = { diameter: Number($<HTMLInputElement>('prep-puck-d').value) || magnet.diameter + 4, height: Number($<HTMLInputElement>('prep-puck-h').value) || magnet.puckHeight, at: puckAt, attach };
@@ -695,7 +708,7 @@ async function applyPrepare() {
     let puckNote = '';
     if (puckMode === 'auto') {
       if (await holdsMagnet(prepared.solid, magnet.diameter, magnet.thickness)) puckNote = 'The model has room for the magnet; no puck added.';
-      else { prep.puck = puck; prepared = await prepareAccessory(rawModel, prep); }
+      else { const plain = prepared.solid; prep.puck = puck; prepared = await prepareAccessory(rawModel, prep); retire(plain); }
     }
     preparedPuckAt = prepared.puck?.at ?? null;
     if (prepared.puck) puckNote = attach === 'behind'
@@ -703,12 +716,15 @@ async function applyPrepare() {
       : `Puck ${prep.puck!.diameter.toFixed(1)} × ${prep.puck!.height.toFixed(1)} mm under (${prepared.puck.at.map((v) => v.toFixed(1)).join(', ')}) of the model; it is the base now.`;
     else if (puckMode === 'never') puckNote = '';
     $('puck-info').textContent = puckNote;
+    const before = accessoryManifold;
     accessoryManifold = prepared.solid;
+    retire(before);
     accessoryPrep = { raw: rawModel, transform: prepared.transform };
     accessoryMesh = fromManifold(prepared.solid);
     const size = prepared.size.map((v) => v.toFixed(1)).join(' × ');
     const fill = prepared.fill ? ` Filled ${prepared.fill.volume.toFixed(0)} mm³, ${prepared.fill.depth.toFixed(1)} mm deep from a floor ${prepared.fill.floor.toFixed(1)} mm above the lowest point.` : '';
-    status(`${rawName}: ${size} mm after preparing${prep.width ? ` (scaled ×${prepared.scale.toFixed(3)})` : ''}.${fill}${prepared.puck ? ` Puck added ${attach === 'behind' ? 'behind' : 'underneath'}.` : ''}${prepared.warnings.length ? ` ${prepared.warnings.join('; ')}.` : ''} Place it, then Fit.`);
+    if (garment) status(`${rawName}: ${size} mm, loaded as a garment${prep.width ? ` (scaled ×${prepared.scale.toFixed(3)})` : ''}.${fill}${prepared.warnings.length ? ` ${prepared.warnings.join('; ')}.` : ''} It is shown where it will sit; adjust it under Fitting a loaded model, then press Fit loaded model.`);
+    else status(`${rawName}: ${size} mm after preparing${prep.width ? ` (scaled ×${prepared.scale.toFixed(3)})` : ''}.${fill}${prepared.puck ? ` Puck added ${attach === 'behind' ? 'behind' : 'underneath'}.` : ''}${prepared.warnings.length ? ` ${prepared.warnings.join('; ')}.` : ''} Place it, then Fit.`);
   } catch (err) {
     status(`Prepare failed: ${(err as Error).message}`);
     return;
@@ -885,9 +901,11 @@ async function buildFlatNow() {
   await new Promise((r) => setTimeout(r, 20));
   try {
     const r = await buildFlat(flatDesign, opts);
-    if (serial !== flatSerial) return;
+    if (serial !== flatSerial) { retire(r); return; }
+    const before = [flatResult, accessoryManifold];
     flatResult = r;
     accessoryManifold = r.solid;
+    retire(before);
     accessoryPrep = null; // a picture is built again, not moved: its paint follows only a change of placement
     accessoryMesh = fromManifold(r.solid);
     modelTags = { firstID: r.firstID, count: r.materials.length, fallback: 0 };
@@ -1035,8 +1053,18 @@ $<HTMLSelectElement>('gen-shape').onchange = (e) => {
   if (shape === 'dome') $<HTMLInputElement>('gen-h').value = (Number($<HTMLInputElement>('gen-w').value) / 2).toString();
 };
 
-let baseManifold: ManifoldT | null = null;
-let decorationManifold: ManifoldT | null = null;
+/**
+ * Gives back the engine's memory for solids the app has just let go of (a
+ * model that was replaced or cleared, the fit before this one). The browser
+ * would only do it some time later, and a large garment's copies fill the
+ * engine's memory before then. A solid still in use somewhere is left alone.
+ */
+// for finding leaks from the console: how many engine solids were made, given back, and made outside any scope
+(window as unknown as { engineHandles: typeof handleCounts }).engineHandles = handleCounts;
+function retire(...old: unknown[]) {
+  const inUse = handlesIn([rawModel, accessoryManifold, baseManifold, decorationManifold, gooseManifold, fitted, fittedBand, neckBand, flatResult]);
+  for (const h of handlesIn(old)) if (!inUse.has(h)) release(h);
+}
 
 async function generateBase(): Promise<ManifoldT> {
   const { Manifold } = await manifold();
@@ -1069,10 +1097,12 @@ async function generateBase(): Promise<ManifoldT> {
 }
 
 async function useBase() {
+  const before = [baseManifold, accessoryManifold];
   baseManifold = await generateBase();
   let m = baseManifold;
   if (decorationManifold) m = m.add(decorationManifold);
   accessoryManifold = m;
+  retire(before);
   accessoryMesh = fromManifold(m);
   showAccessory();
   status(`Base generated${decorationManifold ? ' with decoration' : ''}. Place it, then Fit.`);
@@ -1294,10 +1324,12 @@ function clearFitted() {
   if (paint && fitted && fittedFrame && paint.painted) carry = { paint, ...fittedFrame };
   fittedFrame = null;
   if (fittedObject) { scene.remove(fittedObject); fittedObject.traverse((o) => (o as THREE.Mesh).geometry?.dispose()); fittedObject = null; }
+  const gone = [fitted, fittedBand];
   fitted = null;
   // the band goes back to the one the options make, with its tabs at full length
   if (fittedBand && neckBand) showBand(neckBand.band);
   fittedBand = null;
+  retire(gone);
   paint = null;
   updatePaintButton();
   $('fit-result').textContent = '';
@@ -1510,7 +1542,9 @@ $('refine').onclick = async () => {
     const firstID = Manifold.reserveIDs(palette.length);
     const baked = paint.baked(); // paint inside faces becomes faces of its own first
     const m = await toManifoldTagged(baked.mesh, baked.faceMaterial, firstID);
-    const refined = fromManifoldTagged(m.refineToLength(len), firstID, palette.length);
+    const fine = m.refineToLength(len);
+    const refined = fromManifoldTagged(fine, firstID, palette.length);
+    release(m, fine);
     showFitted(refined.mesh, refined.faceMaterial);
     status(`Refined to ${(refined.mesh.triangles.length / 3).toLocaleString()} faces.`);
   } catch (err) {
@@ -1587,7 +1621,7 @@ function focusSubject(): THREE.Object3D | null {
 function applyFocus() {
   const on = focusOn() && !!focusSubject();
   if (gooseObject) gooseObject.visible = !on && tab !== 'goose';
-  markers.visible = !on && tab !== 'goose';
+  markers.visible = !on && tab !== 'goose' && tab !== 'clothing';
   if (pickMarker) pickMarker.visible = !on;
   grid.visible = !on;
   if (bandObject) bandObject.visible = !on && activePoint === 'neck';
@@ -1998,6 +2032,14 @@ function setTab(name: string) {
   $('library-detail').classList.toggle('hidden', !lib);
   if (lib) void library.show();
   guides.visible = name === 'clothing';
+  // magnet positions are not for clothing: the list goes on the Clothing tab, and while a garment is being painted
+  $('points-section').classList.toggle('hidden', name === 'clothing' || (name === 'paint' && !!garmentKind && !fitted));
+  // a model changes use with the tab (unless something is already fitted): a garment carries no puck, an accessory may need one
+  const use = name === 'clothing' ? 'garment' : name === 'accessory' ? 'accessory' : modelUse;
+  if (use !== modelUse && rawModel && !fittedObject && !fitting && !garmentBusy) {
+    modelUse = use;
+    if (use === 'garment' ? !!preparedPuckAt : $<HTMLSelectElement>('prep-puck').value !== 'never') void applyPrepare().then(() => { if (tab === 'clothing') wrapPreview(); });
+  }
   if (name !== 'clothing') setGrabMode(false);
   renderHandleMarks();
   if (name === 'clothing') { updateGuides(); wrapPreview(); } else { hideGhost(); if (name === 'accessory') updatePreview(); }
@@ -2061,7 +2103,9 @@ function ensureBand(): Promise<NeckBand | null> {
   clearFitted();
   bandPending = makeNeckBand(gooseManifold, profile, o).then((b) => {
     if (key !== neckKey) return neckBand;
+    const old = neckBand;
     neckBand = b;
+    retire(old);
     showBand(b.band);
     $('neck-info').textContent = `Neck ${b.neckWidth.toFixed(1)} mm across here, opening ${b.openingWidth.toFixed(1)} mm at the back${b.tabs.length ? `, ${b.tabs.length} tabs` : ''}.${b.warnings.length ? ` ${b.warnings.join('; ')}.` : ''}`;
     updatePreview();
@@ -2132,6 +2176,7 @@ function naturalOptions(): NaturalOptions {
     plain: Number.isFinite(lo) && Number.isFinite(hi) && hi > lo ? { from: lo, to: hi, factor: (Number.isFinite(pct) ? pct : 20) / 100 } : undefined,
     turn: o.garmentTurn, garmentShift: o.garmentShift, garmentBand: o.garmentBand, garmentCrop: o.garmentCrop, smoothModel: o.smoothModel,
     clearance: o.clearance, minWall: Math.max(0.4, o.thickness ?? 1.2), collar: o.collar,
+    collarGap: o.collarGap, neckSpread: o.neckSpread, neckSpreadHeight: o.neckSpreadHeight, formFit: o.formFit,
     split: o.split, splitMagnets: o.splitMagnets, splitMagnetDiameter: o.splitMagnetDiameter, splitMagnetThickness: o.splitMagnetThickness,
     tags: o.tags, handles: readHandles(),
   };
@@ -2387,7 +2432,9 @@ function wrapPreview() {
   if (ck !== cropKey || !ghost) {
     cropKey = ck;
     if (ghost) { scene.remove(ghost); ghost.geometry.dispose(); }
-    ghost = new THREE.Mesh(toGeometry(fromManifold(trimGarment(accessoryManifold, o).garment)), accessoryMaterial);
+    const cut = trimGarment(accessoryManifold, o);
+    ghost = new THREE.Mesh(toGeometry(fromManifold(cut.garment)), accessoryMaterial);
+    retire(cut); // the cropped copy was only for the picture
     ghost.matrixAutoUpdate = false;
     scene.add(ghost);
   }
@@ -2438,6 +2485,7 @@ async function makeGarment(kind: 'shirt' | 'wrap') {
     garmentName = kind === 'shirt' ? `shirt.${o.hem}-${o.neck}` : `${rawName.replace(/\.[^.]+$/, '')}.${natural ? 'fitted' : 'wrapped'}`;
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
     $('cloth-result').textContent = `Done in ${secs} s: ${g.solid.volume().toFixed(0)} mm³, ${(g.mesh.triangles.length / 3).toLocaleString()} faces. ${g.warnings.join('; ')}`;
+    retire(g); // the garment is kept as meshes from here on
     updateExports();
     status('Garment ready. Export it on the right, or paint it on the Paint tab.');
   } catch (err) {
@@ -2541,7 +2589,9 @@ $('cut-hole').onclick = async () => {
       mode,
       skin: Number($<HTMLInputElement>('hole-skin').value),
     });
+    const whole = gooseManifold;
     gooseManifold = result.model;
+    retire(whole);
     if (gooseFaceMaterial) {
       const tagged = fromManifoldTagged(gooseManifold, gooseFirstID, gooseMaterials.length, gooseFallback);
       setGoose(tagged.mesh, tagged.faceMaterial);

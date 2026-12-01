@@ -7,7 +7,7 @@
 import type { Manifold as ManifoldT } from 'manifold-3d';
 import type { IndexedMesh } from './stl.ts';
 import type { MagnetVoid } from './voids.ts';
-import { frameAt, manifold, type V3 } from './fit.ts';
+import { frameAt, manifold, scoped, type V3 } from './fit.ts';
 
 export interface HoleSpec {
   /** picked point, anywhere near the surface; it is snapped to the closest surface point */
@@ -33,7 +33,7 @@ export interface HoleResult {
   pauseZ?: number;
 }
 
-export async function addMagnetHole(model: ManifoldT, mesh: IndexedMesh, spec: HoleSpec): Promise<HoleResult> {
+async function addMagnetHoleWork(model: ManifoldT, mesh: IndexedMesh, spec: HoleSpec): Promise<HoleResult> {
   const { Manifold } = await manifold();
   const snap = closestSurfacePoint(mesh, spec.point);
   const axis = normalize(spec.axis ?? snap.normal);
@@ -119,3 +119,6 @@ const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const dist2 = (a: V3, b: V3) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2;
 const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const normalize = (a: V3): V3 => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+
+// each of these runs in a scope of its own, so the engine's memory for what it made on the way is given back (see scoped in fit.ts)
+export function addMagnetHole(...a: Parameters<typeof addMagnetHoleWork>): ReturnType<typeof addMagnetHoleWork> { return scoped(() => addMagnetHoleWork(...a)) as ReturnType<typeof addMagnetHoleWork>; }
