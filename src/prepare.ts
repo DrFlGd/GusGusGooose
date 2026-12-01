@@ -62,19 +62,63 @@ export interface Prepared {
   fill?: { floor: number; depth: number; volume: number };
   /** where the puck went, in the model's frame before it slid onto the puck */
   puck?: { at: [number, number] };
+  /**
+   * The model as loaded → the prepared model (column-major 4x4: the turn, the
+   * scale and the moves). A point on the model maps the same way whatever was
+   * added (fill, plug, puck), so paint can follow the model through a change
+   * of these settings.
+   */
+  transform: number[];
   warnings: string[];
+}
+
+/** Column-major 4x4 for Manifold's rotate([x, y, z]): about global x, then y, then z (degrees). */
+export function rotationMatrix([x, y, z]: [number, number, number]): number[] {
+  const r = (d: number) => (d * Math.PI) / 180;
+  const c = (d: number) => { const v = Math.cos(r(d)); return Math.abs(v) < 1e-12 ? 0 : v; };
+  const s = (d: number) => { const v = Math.sin(r(d)); return Math.abs(v) < 1e-12 ? 0 : v; };
+  const rx = [1, 0, 0, 0, 0, c(x), s(x), 0, 0, -s(x), c(x), 0, 0, 0, 0, 1];
+  const ry = [c(y), 0, -s(y), 0, 0, 1, 0, 0, s(y), 0, c(y), 0, 0, 0, 0, 1];
+  const rz = [c(z), s(z), 0, 0, -s(z), c(z), 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  return mul4(rz, mul4(ry, rx));
+}
+const translation = (x: number, y: number, z: number) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1];
+function mul4(a: number[], b: number[]): number[] {
+  const out = new Array<number>(16).fill(0);
+  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) for (let k = 0; k < 4; k++) out[c * 4 + r] += a[k * 4 + r] * b[c * 4 + k];
+  return out;
+}
+/** Applies a column-major 4x4 to a point. */
+export function applyMatrix(m: number[], p: ArrayLike<number>): [number, number, number] {
+  return [
+    m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
+    m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
+    m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14],
+  ];
+}
+/** The inverse of a turn, a uniform scale and a move (what prepare and a placement make). */
+export function invertSimilarity(m: number[]): number[] {
+  const s2 = m[0] * m[0] + m[1] * m[1] + m[2] * m[2]; // the scale squared
+  // the 3x3 part's inverse is its transpose over the scale squared
+  const r = [m[0], m[4], m[8], 0, m[1], m[5], m[9], 0, m[2], m[6], m[10], 0, 0, 0, 0, 1].map((v, i) => (i % 4 === 3 ? v : v / s2));
+  r[15] = 1;
+  const t = applyMatrix(r, [m[12], m[13], m[14]]);
+  r[12] = -t[0]; r[13] = -t[1]; r[14] = -t[2];
+  return r;
 }
 
 export async function prepareAccessory(raw: ManifoldT, opts: PrepareOptions): Promise<Prepared> {
   const { Manifold } = await manifold();
   let m = raw.rotate(SIDE_ROTATION[opts.down]);
+  let transform = rotationMatrix(SIDE_ROTATION[opts.down]);
+  const move = (x: number, y: number, z: number) => { transform = mul4(translation(x, y, z), transform); };
   let bb = m.boundingBox();
   let scale = opts.scale;
   if (opts.width) {
     const footprint = Math.max(bb.max[0] - bb.min[0], bb.max[1] - bb.min[1]);
     scale = footprint > 0 ? opts.width / footprint : 1;
   }
-  if (scale !== 1) { m = m.scale(scale); bb = m.boundingBox(); }
+  if (scale !== 1) { m = m.scale(scale); bb = m.boundingBox(); transform = transform.map((v, i) => (i % 4 === 3 ? v : v * scale)); }
   let cx = (bb.min[0] + bb.max[0]) / 2, cy = (bb.min[1] + bb.max[1]) / 2;
   if (opts.centre === 'footprint') {
     // centre of the bounding box of the lowest 2 mm, where the model meets the goose
@@ -83,12 +127,14 @@ export async function prepareAccessory(raw: ManifoldT, opts: PrepareOptions): Pr
     if (sb.max[0] > sb.min[0]) { cx = (sb.min[0] + sb.max[0]) / 2; cy = (sb.min[1] + sb.max[1]) / 2; }
   }
   m = m.translate(-cx, -cy, -bb.min[2]);
+  move(-cx, -cy, -bb.min[2]);
   const warnings: string[] = [];
   let fill: Prepared['fill'];
   if (opts.fill && opts.fill > 0) {
     const f = await fillCavity(m, opts.fill);
     if (f) {
       m = f.solid;
+      move(0, 0, -f.floor); // the base was at 0, so the floor's height is where it was
       fill = { floor: f.floor, depth: f.depth, volume: f.volume };
       if (f.depth < opts.fill - 0.01) warnings.push(`the cavity is only ${f.depth.toFixed(1)} mm tall above its floor, so the fill stops there`);
     } else {
@@ -114,17 +160,19 @@ export async function prepareAccessory(raw: ManifoldT, opts: PrepareOptions): Pr
       const at: [number, number] = [x, sb.max[1] + r - overlap];
       const cyl = Manifold.cylinder(opts.puck.height, r, r, 64, false).translate(at[0], at[1], bb.min[2]);
       m = m.add(cyl).translate(-at[0], -at[1], -bb.min[2]);
+      move(-at[0], -at[1], -bb.min[2]);
       puck = { at };
     } else {
       const at = opts.puck.at ?? footprintPole(m);
       const sink = Math.min(1, Math.max(0.2, (bb.max[2] - bb.min[2]) / 2));
       const cyl = Manifold.cylinder(opts.puck.height + sink, r, r, 64, false).translate(at[0], at[1], -opts.puck.height);
       m = m.add(cyl).translate(-at[0], -at[1], opts.puck.height);
+      move(-at[0], -at[1], opts.puck.height);
       puck = { at };
     }
   }
   bb = m.boundingBox();
-  return { solid: m, scale, size: [bb.max[0] - bb.min[0], bb.max[1] - bb.min[1], bb.max[2] - bb.min[2]], fill, puck, warnings };
+  return { solid: m, scale, size: [bb.max[0] - bb.min[0], bb.max[1] - bb.min[1], bb.max[2] - bb.min[2]], fill, puck, transform, warnings };
 }
 
 /** The point deepest inside the model's footprint (its outline seen from above), by a grid search; the footprint's centre when it has no area. */

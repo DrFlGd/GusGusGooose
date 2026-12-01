@@ -39,6 +39,24 @@ export interface SlotOptions {
   tongue: TongueOptions | null;
   /** flat style: where the rectangular bore begins, mm along the channel from the junction (default: once the seat's whole silhouette has passed) */
   boreStart?: number;
+  /** keys that carry their magnet (channels whose spec asks for it), or null for keys that stop short of a loose magnet */
+  cradle?: CradleOptions | null;
+}
+
+/**
+ * A key that carries its magnet (Jerred, 2026-11-29: getting a loose magnet
+ * up a 49 mm channel was fiddly). The key's inner end is a pocket shaped to
+ * the magnet, open on the seat's outer face: glue the magnet in, push the
+ * key home, and the magnet's outer face lands flat on the seat's outer face,
+ * against the goose's skin. The magnet is the stop: the key's own end stops
+ * `slack` short of the end of the bore, so a magnet a little thinner or a
+ * key a little long never holds the magnet off the wall.
+ */
+export interface CradleOptions {
+  /** pocket over the magnet void, per side across the magnet's face, mm (the void is the magnet plus 0.1) */
+  clear: number;
+  /** how far the key's end stops short of the end of the bore, mm along the channel */
+  slack: number;
 }
 
 export interface TongueOptions {
@@ -60,6 +78,7 @@ export const DEFAULT_SLOTS: SlotOptions = {
   keyGap: 1.0,
   tongue: { proud: 1.5, clear: 0.15, size: [6, 2], offset: 2.1 },
   boreStart: 0,
+  cradle: { clear: 0.05, slack: 1.5 },
 };
 
 export interface ChannelSpec {
@@ -87,6 +106,8 @@ export interface ChannelSpec {
    * rectangle.
    */
   fitBore?: number;
+  /** whether this channel's key carries the magnet in a pocket on its end (see `CradleOptions`); the wings' */
+  cradle?: boolean;
 }
 
 export interface Channel {
@@ -108,6 +129,8 @@ export interface Channel {
   pocket: ManifoldT | null;
   /** a magnet-sized solid in the seat, for pictures */
   magnet: ManifoldT;
+  /** whether the key carries the magnet (its end is a pocket for it), so the two go in together */
+  cradled: boolean;
   /** the channel cross-section square to the oblique leg, mm: across, and through */
   bore: [number, number];
   /** channel length from the seat centre to the mouth */
@@ -218,6 +241,8 @@ export function buildChannel(M: ManifoldToplevel['Manifold'], spec: ChannelSpec,
   const bore: [number, number] = [a1 - a0, t1 - t0];
   const faceLimit = dot(add(c, outAxis, seat.size[outer.axis] / 2), outAxis); // never past the seat's outer face
   const lMouth = dot(sub(spec.mouth, junction), along);
+  const L1 = l1 - l0;
+  const start = Math.min(L1 - 0.5, options.boreStart ?? L1 - 0.5);
   // the bore square to the channel: the seat's silhouette (grown by the clearance, less any shrink) with a flat strip
   // on the outer side, or the silhouette's bounding rectangle
   const boreSolid = (shrink: number, from: number, to: number) => {
@@ -243,16 +268,36 @@ export function buildChannel(M: ManifoldToplevel['Manifold'], spec: ChannelSpec,
     // the magnet leaves the seat along the swept transition (as tight as the swept channel), and the rectangular
     // bore takes over once the whole silhouette has passed; a bore reaching back over the seat would open the wing's top
     const clip = halfSpace(M, outAxis, faceLimit);
-    const L1 = l1 - l0;
-    const start = Math.min(L1 - 0.5, options.boreStart ?? L1 - 0.5);
     const transition = sweep(M, seatGrown, c, [...(spec.drop > 0 ? [junction] : []), add(junction, along, L1)]);
     cut = M.union([transition, boreSolid(0, start, lMouth + extra).intersect(clip)]);
     inner = boreSolid(options.keyClear, start, lMouth + extra).intersect(clip);
   }
+  const magnet = seatSolid(M, seat, -0.1, outer);
+  const cradle = spec.cradle && options.cradle ? options.cradle : null;
   // where the magnet travels snugly: the key stops short of it
   const magnetZone = sweep(M, seatSolid(M, seat, options.channelClear + options.keyGap, outer), c, spec.drop > 0 ? [junction] : [add(c, along, 0.01)]);
   let behindMagnet: ManifoldT;
-  if (options.style === 'flat' && options.keyEnd === 'level' && spec.levelEnd !== false) {
+  if (cradle) {
+    // the key reaches up to the seat, its end stopping `slack` short of where the channel ends, and the magnet's
+    // pocket is cut from it: the magnet void (grown by the clearance across its face) from the magnet's own inner
+    // face out through the seat's outer face, so the pocket is open there and the magnet's face stands on the wall
+    const thick = seat.size[outer.axis] - 0.2;
+    const pocketSize = seat.size.map((s, k) => (k === outer.axis ? thick + 40 : s + 2 * cradle.clear)) as V3;
+    const pocketCentre = add(c, outAxis, seat.size[outer.axis] / 2 - thick + (thick + 40) / 2);
+    const pocket = M.cube(pocketSize, true).transform(columnMajor(seat.axes, pocketCentre) as any);
+    const from = options.style === 'flat' ? Math.max(0, start) : 0;
+    // and the key's outer side stands off the bore's outer wall (the seat's outer-face plane) by enough that it too
+    // could travel `slack` further, so only the magnet touches the wall
+    const standOff = Math.max(options.keyClear, cradle.slack * Math.abs(dot(along, outAxis)));
+    behindMagnet = inner.subtract(halfSpace(M, along, dot(junction, along) + from + cradle.slack)).intersect(halfSpace(M, outAxis, faceLimit - standOff)).subtract(pocket);
+    // the magnet sits square-on to the channel at an angle, so beside it, where the pocket meets the bore's side
+    // walls, the key would end in feather-edged fins: trim wherever the side wall is thinner than `FIN`
+    const FIN = 0.8;
+    const wide = M.hull([pocket.translate(scale(across, FIN) as any), pocket.translate(scale(across, -FIN) as any)]);
+    const aj = dot(junction, across);
+    const edges = M.union([halfSpace(M, across, aj + a0 + options.keyClear + FIN), halfSpace(M, scale(across, -1), -(aj + a1 - options.keyClear - FIN))]);
+    behindMagnet = behindMagnet.subtract(wide.intersect(edges));
+  } else if (options.style === 'flat' && options.keyEnd === 'level' && spec.levelEnd !== false) {
     // level with the goose's layers: a horizontal plane under the lowest point of the magnet's travel
     const zMin = magnetZone.boundingBox().min[2];
     behindMagnet = inner.intersect(halfSpace(M, [0, 0, 1], zMin));
@@ -271,8 +316,7 @@ export function buildChannel(M: ManifoldToplevel['Manifold'], spec: ChannelSpec,
     pocket = bar(t.clear, lMouth - 6, lMouth + t.proud + t.clear);
     key = M.union([key, tongue]);
   }
-  const magnet = seatSolid(M, seat, -0.1, outer);
-  return { spec, options, direction: along, frame, junction, cut, key, tongue, pocket, magnet, bore, length: len(sub(spec.mouth, c)) };
+  return { spec, options, direction: along, frame, junction, cut, key, tongue, pocket, magnet, cradled: !!cradle, bore, length: len(sub(spec.mouth, c)) };
 }
 
 function cornersOf(m: ManifoldT): V3[] {

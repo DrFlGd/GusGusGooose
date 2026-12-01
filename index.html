@@ -155,6 +155,27 @@
             <div class="field" id="neck-tab-row"><span>Tabs</span><span class="val"><input type="number" id="neck-tab-d" step="0.5" min="1" value="3" /><span class="unit">dia</span><input type="number" id="neck-tab-l" step="0.5" min="1" value="2" /><span class="unit">long</span><input type="number" id="neck-tab-s" step="1" min="0" value="10" /><span class="unit">apart</span></span></div>
             <p id="neck-info" class="small muted"></p>
           </div>
+          <div id="prefitted-panel" class="hidden">
+            <p class="small muted">For a finished accessory that is already fitted, here or in another app. It stands on the plate beside the <span class="cw">goose</span> as it is: nothing is carved, no magnet pocket is cut, and it shows solid with its colours straight away. Spin and slide move it on the plate. Paint it, recolour it and save variants to the library as with any fitted part.</p>
+          </div>
+          <div id="face-panel" class="hidden">
+            <p id="face-about" class="small muted"></p>
+            <div id="face-bill-row" class="field"><span>The bill</span>
+              <select id="face-bill">
+                <option value="covered">covered: the mask goes over the tip</option>
+                <option value="through">through: the front is cut out to slide over it</option>
+              </select>
+            </div>
+            <div id="face-gap-row" class="field"><span id="face-gap-label">Gap in front of the tip</span><span class="val"><input type="number" id="face-gap" step="0.5" value="2" /><span class="unit">mm</span></span></div>
+            <div class="field"><span id="face-holder-label">Magnet holder</span>
+              <select id="face-holder">
+                <option value="auto">when the piece cannot hold it</option>
+                <option value="always">always</option>
+                <option value="never">never: glue it on</option>
+              </select>
+            </div>
+            <p id="face-info" class="small muted"></p>
+          </div>
           <details id="mount-details" open>
             <summary>Magnet mount</summary>
             <div id="flat-mount-controls" class="hidden">
@@ -209,11 +230,11 @@
             </div>
             <p id="stand-info" class="small muted"></p>
           </div>
-          <div class="slider">
-            <div class="slider-head"><span>Sink into the <span class="cw">goose</span></span><span class="val"><input type="number" id="sink-num" step="0.5" min="0" max="15" /><span class="unit">mm</span></span></div>
+          <div class="slider" id="sink-row">
+            <div class="slider-head"><span id="sink-label">Sink into the <span class="cw">goose</span></span><span class="val"><input type="number" id="sink-num" step="0.5" min="0" max="15" /><span class="unit">mm</span></span></div>
             <input type="range" id="sink" min="0" max="15" step="0.5" value="2" />
           </div>
-          <p class="small muted">Click the model in the view for rotation rings: drag the red or green ring to tilt it, the blue one to spin it. Click empty space to hide them.</p>
+          <p id="rings-hint" class="small muted">Click the model in the view for rotation rings: drag the red or green ring to tilt it, the blue one to spin it. Click empty space to hide them.</p>
           <div class="slider">
             <div class="slider-head"><span><i class="dot blue"></i>Spin</span><span class="val"><input type="number" id="spin-num" step="1" min="-180" max="180" /><span class="unit">°</span></span></div>
             <input type="range" id="spin" min="-180" max="180" step="1" value="0" />
@@ -573,6 +594,10 @@
           <div class="field"><span>Channel over the magnet</span><span class="val"><input type="number" id="slots-clear" min="0" step="0.05" value="0.15" /><span class="unit">mm/side</span></span></div>
           <div class="field"><span>Key under the channel</span><span class="val"><input type="number" id="slots-key-clear" min="0" step="0.05" value="0.2" /><span class="unit">mm/side</span></span></div>
           <div class="field"><span>Key short of the magnet</span><span class="val"><input type="number" id="slots-gap" min="0" step="0.5" value="1" /><span class="unit">mm</span></span></div>
+          <div data-character="goose">
+            <label class="check small"><input type="checkbox" id="slots-cradle" checked /> The wing keys carry their magnets: glue each magnet into the pocket on its key's end and push the two in together. The magnet stops flat against the goose's skin, and the key stands about 1.5 mm short of bottoming so it never holds the magnet off.</label>
+            <div class="field"><span>Magnet pocket over the void</span><span class="val"><input type="number" id="slots-cradle-clear" min="0" step="0.05" value="0.05" /><span class="unit">mm/side</span></span></div>
+          </div>
         </div>
         <div class="step" data-character="goose">
           <h2><span class="n">3</span>Beak key</h2>

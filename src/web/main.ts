@@ -7,7 +7,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import type { Manifold as ManifoldT } from 'manifold-3d';
 import { parseStl, serializeStl, type IndexedMesh } from '../stl.ts';
-import { DEFAULT_PROFILE, fitAccessory, frameAt, fromManifold, fromManifoldTagged, manifold, placementMatrix, spinToward, standFrame, surfaceUp, toManifold, toManifoldTagged, type FitProfile, type FitResult, type Placement } from '../fit.ts';
+import { DEFAULT_PROFILE, pocketSize, fitAccessory, frameAt, fromManifold, fromManifoldTagged, manifold, placementMatrix, spinToward, standFrame, surfaceUp, toManifold, toManifoldTagged, type FitProfile, type FitResult, type Placement } from '../fit.ts';
 import { loadModel } from '../load-model.ts';
 import { DEFAULT_PREPARE, holdsMagnet, prepareAccessory, type PrepareOptions, type Side } from '../prepare.ts';
 import { buildFlat, cssColor, DEFAULT_FLAT, svgDesign, type FlatDesign, type FlatOptions } from '../flat.ts';
@@ -15,11 +15,12 @@ import { bounds, type Contour, type RGB } from '../vendor/contour.ts';
 import { decodeImage, type Raster } from '../vendor/trace.ts';
 import { parseSvg } from '../vendor/svg.ts';
 import { DEFAULT_IMAGE_SETTINGS, hex, prepareImage, traceWith, tracedPreview, type ImageSettings } from './prepare-image.ts';
-import { bytesJson, isDesktop, jsonBytes, libraryStore, newId, safeName, saveExport, type BuildMeta } from './library-store.ts';
+import { bytesJson, historyPath, isDesktop, jsonBytes, libraryStore, newId, pushVersion, safeName, saveExport, type BuildMeta, type BuildVersion } from './library-store.ts';
 import { canvasPng, LibraryView } from './library-view.ts';
 import { openSettings } from './settings-view.ts';
 import { decodePart, encodePart } from '../part-file.ts';
 import { PaintModel } from '../paint-model.ts';
+import { billOf, faceMatrix, fitFace, type Bill, type FaceKind, type FacePlacement } from '../face.ts';
 import { DEFAULT_NECK, fitOnNeck, makeNeckBand, SLOT_SKIN, type NeckBand, type NeckOptions } from '../neck.ts';
 import { contourGarment, wrapGarment, cavityProfile, wrapFrame, trimGarment, type Cavity, type GarmentOptions, type WrapOptions } from '../clothing.ts';
 import { naturalFit, naturalFrame, naturalGrab, type NaturalHandle, type NaturalOptions } from '../natural-fit.ts';
@@ -34,6 +35,7 @@ import { characterPaint, layoutCharacter, type CharacterSlotsBuild } from '../de
 import { buildSlideIn, slideInCharacter } from '../slide-in-characters.ts';
 import { characterOf, CHARACTERS, type Character } from '../characters.ts';
 import { splitByMaterial } from '../split-colours.ts';
+import { besidePoint, placeAsIs, PREFITTED, PREFITTED_SPIN } from '../prefitted.ts';
 import { PaintState } from './paint.ts';
 import { faceIdMap } from './pick.ts';
 import { insidePolygon } from '../paint-fill.ts';
@@ -313,7 +315,8 @@ async function loadCharacter(id: string) {
   neckBand = null; neckKey = '';
   if (bandObject) bandObject.visible = false;
   resetSlots();
-  if (!profile.points[activePoint] && !(activePoint === 'neck' && c.clothing)) activePoint = '';
+  billCache = null;
+  if (!profile.points[activePoint] && !(activePoint === 'neck' && c.clothing) && activePoint !== PREFITTED && !(isFace(activePoint) && bill())) activePoint = '';
   positions.clear();
   if (activePoint) restorePosition();
   renderPoints();
@@ -408,7 +411,85 @@ function renderGooseColours() {
 
 // ---------- magnet points ----------
 /** The point the accessory is placed on: a magnet void, or the front of the neck band. */
-const currentPoint = (): MagnetVoid | undefined => (activePoint === 'neck' ? neckBand?.point : profile.points[activePoint]);
+const currentPoint = (): MagnetVoid | undefined => (activePoint === 'neck' ? neckBand?.point : activePoint === PREFITTED ? prefittedPoint() : isFace(activePoint) ? profile.points.beak : profile.points[activePoint]);
+/** A finished part's place: on the plate beside the character, clear of it however the part is spun. */
+let characterBox: { mesh: IndexedMesh; box: { min: number[]; max: number[] } } | null = null;
+let besideCache: { key: string; point: MagnetVoid } | null = null;
+function prefittedPoint(): MagnetVoid | undefined {
+  if (!gooseMesh) return undefined;
+  if (characterBox?.mesh !== gooseMesh) {
+    const p = gooseMesh.positions, min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < p.length; i++) { min[i % 3] = Math.min(min[i % 3], p[i]); max[i % 3] = Math.max(max[i % 3], p[i]); }
+    characterBox = { mesh: gooseMesh, box: { min, max } };
+  }
+  const bb = accessoryManifold?.boundingBox() ?? null;
+  // the same object for the same place, so what is cached per point (the surface tilt) stays put
+  const key = JSON.stringify([characterBox.box, bb]);
+  if (besideCache?.key !== key) besideCache = { key, point: besidePoint(characterBox.box, bb) };
+  return besideCache.point;
+}
+/** The frame a placement stands in; a prefitted part keeps the turn it came with at a spin of 0. */
+const pointFrame = (pt: MagnetVoid, sink: number, spin: number, up?: V3) => standFrame(pt, sink, activePoint === PREFITTED ? spin + PREFITTED_SPIN : spin, up);
+
+// ---------- face pieces: a mask, a mustache or a beard on the bill's magnet ----------
+const FACE_KINDS: FaceKind[] = ['mask', 'mustache', 'beard'];
+const FACE_WORDS: Record<FaceKind, string> = {
+  mask: 'over the bill, magnet underneath',
+  mustache: 'on top of the bill, a band round it to the magnet',
+  beard: 'hangs under the bill from its magnet',
+};
+const isFace = (name: string): name is FaceKind => (FACE_KINDS as string[]).includes(name);
+let billCache: { mesh: IndexedMesh; bill: Bill | null } | null = null;
+/** The character's bill, read from its colours round the beak magnet; null for a character without one. */
+function bill(): Bill | null {
+  const beak = profile?.points.beak;
+  if (!beak || !gooseMesh || !gooseFaceMaterial) return null;
+  if (billCache?.mesh !== gooseMesh) billCache = { mesh: gooseMesh, bill: billOf(gooseMesh, gooseFaceMaterial, beak) };
+  return billCache.bill;
+}
+/** How a face piece is placed, from the panel. */
+function facePlacement(): FacePlacement {
+  const pl = placement();
+  return {
+    kind: activePoint as FaceKind,
+    bill: $<HTMLSelectElement>('face-bill').value as FacePlacement['bill'],
+    gap: Number($<HTMLInputElement>('face-gap').value) || 0,
+    sink: pl.sink, spin: pl.spin, tilt: pl.tilt, offset: pl.offset,
+    holder: $<HTMLSelectElement>('face-holder').value as FacePlacement['holder'],
+    pocket: pl.pocket,
+  };
+}
+/** The radius of the magnet holder's pocket at the bill, from the pocket settings. */
+function faceHolderRadius(): number {
+  const pt = profile.points.beak;
+  return pt ? pocketSize(pt, profile, placement().pocket ?? {}).radius : 4;
+}
+/** Shows the face panel's controls for the piece at hand, and what they mean. */
+function updateFacePanel() {
+  const kind = isFace(activePoint) ? activePoint : null;
+  $('face-panel').classList.toggle('hidden', !kind);
+  $('sink-row').classList.toggle('hidden', kind === 'mask' || activePoint === PREFITTED); // a mask sits by its gap; a finished part is not sunk
+  $('rings-hint').classList.toggle('hidden', !!kind);
+  if (!kind) return;
+  const covered = $<HTMLSelectElement>('face-bill').value === 'covered';
+  $('face-bill-row').classList.toggle('hidden', kind !== 'mask');
+  $('face-gap-row').classList.toggle('hidden', kind !== 'mask');
+  $('face-gap-label').textContent = covered ? 'Gap in front of the tip' : 'Back in front of the face';
+  $('face-holder-label').textContent = kind === 'mustache' ? 'Band round the bill' : 'Magnet holder';
+  const holder = $<HTMLSelectElement>('face-holder');
+  holder.options[0].textContent = kind === 'mustache' ? 'yes, with the magnet under the bill' : 'when the piece cannot hold it';
+  holder.options[1].hidden = kind === 'mustache';
+  if (kind === 'mustache' && holder.value === 'always') holder.value = 'auto';
+  const facing = kind === 'mustache' ? '' : ` On the Prepare step, the side that meets the ${character.word} is its back: a model drawn facing you (front +Z, top +Y) goes on as it is, and one modelled standing (front −Y, top +Z) takes Back (+Y).`;
+  $('face-about').textContent = (kind === 'mask'
+    ? (covered
+      ? 'The mask goes over the whole bill, its inside the gap in front of the tip, and slides on along the bill. Its back is cut round the bill and the face so nothing hooks; a holder under the bill takes the magnet when the mask has no room there.'
+      : 'The front is cut out in the bill\'s shape so the mask slides over the bill and sits against the face; the gap moves it out from where the bill meets the face (negative presses it in). A holder under the bill takes the magnet.')
+    : kind === 'mustache'
+      ? 'The mustache rests on top of the bill and is carved to its shape; a band round the bill carries it down to the magnet underneath, and it slides on from the tip. Slide Y moves it along the bill (towards the head); sink presses it into the bill. On the Prepare step, the side that meets the goose is its underside; the model\'s top (+Y) points to the head.'
+      : 'The beard hangs under the bill and goes up onto its magnet from below, carved so nothing hooks round the bill. A thin beard hangs just in front of a holder for the magnet; a thick one takes it in its top. Sink pushes it up into the bill.') + facing;
+}
+for (const id of ['face-bill', 'face-gap', 'face-holder']) $<HTMLInputElement>(id).onchange = () => { updateFacePanel(); clearFitted(); updatePreview(); };
 function renderPoints() {
   markers.clear();
   const list = $('points');
@@ -421,6 +502,12 @@ function renderPoints() {
   neckLi.onclick = () => choosePoint('neck');
   const neckOpt = document.createElement('option');
   neckOpt.value = 'neck'; neckOpt.textContent = 'neck (band)';
+  const preLi = document.createElement('li');
+  preLi.innerHTML = `<b>prefitted</b>already fitted: stands beside the ${character.word} as it is, to paint, recolour and save`;
+  preLi.classList.toggle('active', activePoint === PREFITTED);
+  preLi.onclick = () => choosePoint(PREFITTED);
+  const preOpt = document.createElement('option');
+  preOpt.value = PREFITTED; preOpt.textContent = `prefitted (beside the ${character.word})`;
   for (const [name, p] of Object.entries(profile.points)) {
     const li = document.createElement('li');
     const shape = p.shape === 'box' && p.size ? `${p.size[0].toFixed(1)} × ${p.size[1].toFixed(1)} block` : `${p.diameter.toFixed(1)} dia`;
@@ -434,10 +521,23 @@ function renderPoints() {
     markers.add(marker(p, name === activePoint));
   }
   if (character.clothing) { list.appendChild(neckLi); select.appendChild(neckOpt); }
+  if (bill()) for (const kind of FACE_KINDS) {
+    const li = document.createElement('li');
+    li.innerHTML = `<b>${kind}</b>${FACE_WORDS[kind]}`;
+    li.classList.toggle('active', activePoint === kind);
+    li.onclick = () => choosePoint(kind);
+    list.appendChild(li);
+    const opt = document.createElement('option');
+    opt.value = kind; opt.textContent = `${kind} (bill)`;
+    select.appendChild(opt);
+  }
+  list.appendChild(preLi); select.appendChild(preOpt);
   if (!activePoint && Object.keys(profile.points).length) { activePoint = Object.keys(profile.points)[0]; restorePosition(); renderPoints(); return; }
   select.value = activePoint;
   $('neck-panel').classList.toggle('hidden', activePoint !== 'neck');
-  $('pocket-details').classList.toggle('hidden', activePoint === 'neck');
+  $('pocket-details').classList.toggle('hidden', activePoint === 'neck' || activePoint === PREFITTED);
+  $('prefitted-panel').classList.toggle('hidden', activePoint !== PREFITTED);
+  updateFacePanel();
   pointHint();
   ensureBand();
 }
@@ -462,7 +562,7 @@ function marker(p: MagnetVoid, active: boolean): THREE.Object3D {
 
 // ---------- accessory ----------
 // sensible widths for a model at each point, mm, shown as the placeholder
-const POINT_WIDTH: Record<string, number> = { head: 25, left_wing: 40, right_wing: 40, beak: 16, neck: 24, chest: 22, left_paw: 18, right_paw: 18 };
+const POINT_WIDTH: Record<string, number> = { head: 25, left_wing: 40, right_wing: 40, beak: 16, neck: 24, chest: 22, left_paw: 18, right_paw: 18, mask: 40, mustache: 34, beard: 30 };
 const IMAGE_FILE = /\.(png|jpe?g|gif|webp|bmp|svg)$/i;
 
 let loadSerial = 0;
@@ -535,6 +635,7 @@ function clearModel() {
   if (modelTags) { modelTags = null; setPalette(DEFAULT_PALETTE); }
   baseManifold = null;
   accessoryManifold = null;
+  accessoryPrep = null;
   updatePaintButton();
   accessoryMesh = null;
   garmentParts = null;
@@ -580,7 +681,7 @@ async function applyPrepare() {
   const fillDepth = Number($<HTMLInputElement>('prep-fill').value);
   prep.fill = fillDepth > 0 ? fillDepth : undefined;
   // the puck: always, never, or when the model on its own has no room for the pocket at the magnet; under the model or behind it
-  const puckMode = activePoint === 'neck' ? 'never' : $<HTMLSelectElement>('prep-puck').value;
+  const puckMode = activePoint === 'neck' || isFace(activePoint) ? 'never' : $<HTMLSelectElement>('prep-puck').value;
   const magnet = magnetSize();
   const attach = $<HTMLSelectElement>('prep-puck-attach').value as 'under' | 'behind';
   const puck = { diameter: Number($<HTMLInputElement>('prep-puck-d').value) || magnet.diameter + 4, height: Number($<HTMLInputElement>('prep-puck-h').value) || magnet.puckHeight, at: puckAt, attach };
@@ -603,6 +704,7 @@ async function applyPrepare() {
     else if (puckMode === 'never') puckNote = '';
     $('puck-info').textContent = puckNote;
     accessoryManifold = prepared.solid;
+    accessoryPrep = { raw: rawModel, transform: prepared.transform };
     accessoryMesh = fromManifold(prepared.solid);
     const size = prepared.size.map((v) => v.toFixed(1)).join(' × ');
     const fill = prepared.fill ? ` Filled ${prepared.fill.volume.toFixed(0)} mm³, ${prepared.fill.depth.toFixed(1)} mm deep from a floor ${prepared.fill.floor.toFixed(1)} mm above the lowest point.` : '';
@@ -753,7 +855,7 @@ function flatOptions(): FlatOptions {
   const num = (id: string, d: number) => { const v = Number($<HTMLInputElement>(id).value); return v > 0 ? v : d; };
   const orientation = $<HTMLSelectElement>('flat-orientation').value as FlatOptions['mount']['orientation'];
   let kind = $<HTMLSelectElement>('flat-mount').value as FlatOptions['mount']['kind'];
-  if (activePoint === 'neck') kind = 'none'; // the band holds it
+  if (activePoint === 'neck' || activePoint === PREFITTED || isFace(activePoint)) kind = 'none'; // the band holds it; a finished part has its own; a face piece has its holder
   const attach = orientation === 'flat' ? 'back' : ($<HTMLSelectElement>('flat-attach').value as 'back' | 'bottom');
   const magnet = magnetSize();
   return {
@@ -786,6 +888,7 @@ async function buildFlatNow() {
     if (serial !== flatSerial) return;
     flatResult = r;
     accessoryManifold = r.solid;
+    accessoryPrep = null; // a picture is built again, not moved: its paint follows only a change of placement
     accessoryMesh = fromManifold(r.solid);
     modelTags = { firstID: r.firstID, count: r.materials.length, fallback: 0 };
     setPalette([...r.materials, ...DEFAULT_PALETTE.slice(1).filter((d) => !r.materials.some((m) => m.color === d.color))]);
@@ -828,19 +931,29 @@ for (const id of ['flat-orientation', 'flat-attach']) {
 // ---------- the magnet mount and the placement, per position ----------
 // each position keeps its own placement and mount, so a picture standing on the head and one lying on a wing do not
 // share a spin or a puck; a new model starts every position afresh from its defaults
-const POSITION_FIELDS = ['stand', 'sink', 'spin', 'tilt-x', 'tilt-y', 'dx', 'dy', 'flat-mount', 'flat-orientation', 'flat-attach', 'flat-puck-d', 'flat-puck-h', 'prep-puck', 'prep-puck-attach', 'prep-puck-d', 'prep-puck-h'];
+const POSITION_FIELDS = ['face-bill', 'face-gap', 'face-holder', 'stand', 'sink', 'spin', 'tilt-x', 'tilt-y', 'dx', 'dy', 'flat-mount', 'flat-orientation', 'flat-attach', 'flat-puck-d', 'flat-puck-h', 'prep-puck', 'prep-puck-attach', 'prep-puck-d', 'prep-puck-h'];
 interface PositionState { values: Record<string, string>; flatMountAt?: [number, number]; puckAt?: [number, number] }
 const positions = new Map<string, PositionState>();
 /** A position's starting settings: pictures stand up on the head (puck behind, resting on it) and lie flat elsewhere; the neck band needs no magnet. */
 function positionDefaults(name: string): Record<string, string> {
+  // a finished part stands as it came: nothing sunk, tilted or added for a magnet
+  if (name === PREFITTED) return {
+    'face-bill': 'covered', 'face-gap': '2', 'face-holder': 'auto',
+    stand: 'magnet', sink: '0', spin: '0', 'tilt-x': '0', 'tilt-y': '0', dx: '0', dy: '0',
+    'flat-mount': 'none', 'flat-orientation': 'flat', 'flat-attach': 'back', 'flat-puck-d': '', 'flat-puck-h': '',
+    'prep-puck': 'never', 'prep-puck-attach': 'under', 'prep-puck-d': '', 'prep-puck-h': '',
+  };
+  const face = isFace(name);
   return {
-    stand: 'magnet', sink: name === 'neck' ? '0' : '2', spin: '0', 'tilt-x': '0', 'tilt-y': '0', dx: '0', dy: '0',
+    'face-bill': 'covered', 'face-gap': '2', 'face-holder': 'auto',
+    stand: 'magnet', sink: name === 'neck' || name === 'mask' ? '0' : name === 'mustache' ? '0.5' : face ? '1' : '2', spin: '0', 'tilt-x': '0', 'tilt-y': '0', dx: '0', dy: '0',
     'flat-mount': name === 'neck' ? 'none' : 'puck', 'flat-orientation': name === 'head' ? 'standing' : 'flat', 'flat-attach': 'back', 'flat-puck-d': '', 'flat-puck-h': '',
-    'prep-puck': name === 'neck' ? 'never' : 'auto', 'prep-puck-attach': 'under', 'prep-puck-d': '', 'prep-puck-h': '',
+    'prep-puck': name === 'neck' || face ? 'never' : 'auto', 'prep-puck-attach': 'under', 'prep-puck-d': '', 'prep-puck-h': '',
   };
 }
 /** The spin a layout starts with: something standing on top of the goose (the head) turns to face the beak. */
 function defaultSpin(): number {
+  if (isFace(activePoint)) return 0;
   const pt = currentPoint();
   if (!pt || pt.axis[2] <= 0.5) return 0;
   const standing = flatDesign ? $<HTMLSelectElement>('flat-orientation').value === 'standing' : !!rawModel && $<HTMLSelectElement>('prep-puck-attach').value === 'behind';
@@ -875,9 +988,13 @@ function choosePoint(name: string) {
 }
 /** Shows the mount choices that apply to what is loaded and where, and explains the one chosen. */
 function updateMountControls() {
-  const neck = activePoint === 'neck';
-  $('mount-details').classList.toggle('hidden', neck);
-  $('stand-row').classList.toggle('hidden', neck);
+  const neck = activePoint === 'neck', pre = activePoint === PREFITTED, face = isFace(activePoint);
+  $('mount-details').classList.toggle('hidden', neck || pre || face);
+  $('stand-row').classList.toggle('hidden', neck || pre || face);
+  updateFacePanel();
+  // a finished part only turns and slides on the plate: no sinking, tilting or fitting
+  for (const id of ['tilt-x', 'tilt-y']) $(id).closest('.slider')!.classList.toggle('hidden', pre);
+  $('fit').classList.toggle('hidden', pre);
   $('flat-mount-controls').classList.toggle('hidden', !flatDesign);
   $('puck-controls').classList.toggle('hidden', !rawModel);
   const kind = $<HTMLSelectElement>('flat-mount').value;
@@ -986,7 +1103,7 @@ $<HTMLInputElement>('decoration-file').onchange = async (e) => {
 let tiltCache: { mesh: IndexedMesh; at: WeakMap<object, { up: V3; tiltDeg: number } | null> } | null = null;
 /** How the surface round the current magnet leans (not for the neck band); read once per point and goose. */
 function surfaceTilt(): { up: V3; tiltDeg: number } | null {
-  const pt = activePoint === 'neck' ? undefined : currentPoint();
+  const pt = activePoint === 'neck' || activePoint === PREFITTED || isFace(activePoint) ? undefined : currentPoint();
   if (!pt || !gooseMesh) return null;
   if (tiltCache?.mesh !== gooseMesh) tiltCache = { mesh: gooseMesh, at: new WeakMap() };
   let r = tiltCache.at.get(pt);
@@ -995,7 +1112,7 @@ function surfaceTilt(): { up: V3; tiltDeg: number } | null {
 }
 function updateStandInfo() {
   const info = $('stand-info');
-  if (activePoint === 'neck') { info.textContent = ''; return; }
+  if (activePoint === 'neck' || activePoint === PREFITTED || isFace(activePoint)) { info.textContent = ''; return; }
   const s = surfaceTilt();
   const where = activePoint.replace('_', ' ');
   info.textContent = !s ? 'The surface round this magnet could not be read, so it stands square to the magnet.'
@@ -1078,13 +1195,41 @@ function updatePreview() {
   if (!pt) return;
   const pl = placement();
   updateStandInfo();
+  if (isFace(activePoint)) {
+    // a face piece's whole placement is one matrix, worked out on the bill; the mesh carries no slide of its own
+    const b = bill();
+    if (!b || !accessoryMesh) return;
+    const { matrix, note } = faceMatrix(b, pt, accessoryMesh, facePlacement(), faceHolderRadius());
+    new THREE.Matrix4().fromArray(matrix).decompose(accessoryPivot.position, accessoryPivot.quaternion, accessoryPivot.scale);
+    accessoryObject.position.set(0, 0, 0);
+    accessoryObject.visible = !fittedObject;
+    $('face-info').textContent = note;
+    gizmo.detach();
+    return;
+  }
   // pivot = stand frame (with the spin) · tilt about y · tilt about x, as fitAccessory applies them; the mesh carries the slide
-  const frame = new THREE.Matrix4().fromArray(standFrame(pt, pl.sink, pl.spin, pl.up));
+  const frame = new THREE.Matrix4().fromArray(pointFrame(pt, pl.sink, pl.spin, pl.up));
   const tilt = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(THREE.MathUtils.degToRad(pl.tilt![0]), THREE.MathUtils.degToRad(pl.tilt![1]), 0, 'ZYX'));
   frame.multiply(tilt).decompose(accessoryPivot.position, accessoryPivot.quaternion, accessoryPivot.scale);
   accessoryObject.position.set(pl.offset[0], pl.offset[1], 0);
   accessoryObject.visible = !fittedObject;
   if (fittedObject) gizmo.detach();
+  placeFinished();
+}
+/**
+ * A prefitted part needs no fitting to be solid: once it is placed (or turned
+ * or slid) it is put down as it is, with its colours, ready for the Paint tab.
+ * Its paint comes along when it moves, as after any refit.
+ */
+let placeTimer = 0;
+function placeFinished() {
+  if (activePoint !== PREFITTED || fittedObject || !accessoryManifold || opening) return;
+  clearTimeout(placeTimer);
+  placeTimer = window.setTimeout(() => {
+    if (activePoint !== PREFITTED || fittedObject || opening) return;
+    if (fitting) { placeFinished(); return; }
+    void runFit();
+  }, 150);
 }
 
 for (const id of ['sink', 'spin', 'tilt-x', 'tilt-y', 'dx', 'dy', 'clearance']) {
@@ -1106,7 +1251,7 @@ gizmo.addEventListener('objectChange', () => {
   if (!pt) return;
   const pl = placement();
   // what is left once the bare frame is taken off the pivot: Rz(spin) · Ry(tilt y) · Rx(tilt x)
-  const bare = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().fromArray(standFrame(pt, pl.sink, 0, pl.up)));
+  const bare = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().fromArray(pointFrame(pt, pl.sink, 0, pl.up)));
   const local = bare.invert().multiply(accessoryPivot.quaternion);
   const e = new THREE.Euler().setFromQuaternion(local, 'ZYX');
   const set = (id: string, deg: number, step: number, limit: number) => { $<HTMLInputElement>(id).value = String(Math.max(-limit, Math.min(limit, Math.round(deg / step) * step))); };
@@ -1118,6 +1263,8 @@ gizmo.addEventListener('objectChange', () => {
 });
 /** Shows the rings on the accessory, or hides them. */
 function showGizmo(on: boolean) {
+  if (isFace(activePoint)) on = false; // a face piece turns with the spin and tilt sliders
+  gizmo.showX = gizmo.showY = activePoint !== PREFITTED; // a finished part only spins on the plate
   if (on && accessoryObject && accessoryObject.visible) gizmo.attach(accessoryPivot);
   else gizmo.detach();
 }
@@ -1136,9 +1283,12 @@ function pointHint() {
  * The paint of the last fit, kept when the accessory is moved, so the next
  * fit of the same accessory takes it over where the accessory now sits.
  */
-let carry: { paint: PaintState; frame: number[]; on: ManifoldT } | null = null;
+let carry: { paint: PaintState; frame: number[]; on: ManifoldT; prep: PrepFrame | null } | null = null;
+/** the loaded model a prepared accessory came from, and where prepare put it (the loaded model → the accessory's own frame) */
+interface PrepFrame { raw: ManifoldT; transform: number[] }
+let accessoryPrep: PrepFrame | null = null;
 /** the accessory that was fitted, and where its own frame sits in the world (placementMatrix of the fit) */
-let fittedFrame: { frame: number[]; on: ManifoldT } | null = null;
+let fittedFrame: { frame: number[]; on: ManifoldT; prep: PrepFrame | null } | null = null;
 
 function clearFitted() {
   if (paint && fitted && fittedFrame && paint.painted) carry = { paint, ...fittedFrame };
@@ -1171,7 +1321,7 @@ function updateExports() {
   let info = 'Fit an accessory or make a garment to export it.';
   if (paint) {
     const used = paint.materialsUsed().size;
-    const what = fitted ? `The ${activePoint === 'neck' ? 'neck' : activePoint.replace('_', ' ')} accessory` : 'The garment';
+    const what = fitted ? (activePoint === PREFITTED ? 'The prefitted part' : `The ${activePoint === 'neck' ? 'neck' : activePoint.replace('_', ' ')} accessory`) : 'The garment';
     info = `${what}: ${paint.count.toLocaleString()} faces, ${used} colour${used === 1 ? '' : 's'}.`;
     if (paint.trees.size) info += ` ${paint.trees.size.toLocaleString()} face${paint.trees.size === 1 ? ' is' : 's are'} painted in part, which Bambu Studio, OrcaSlicer and PrusaSlicer read from the 3MF.`;
     if (fittedBand) info += ' The neck band is its own part: a second STL, or a second part in the 3MF.';
@@ -1209,8 +1359,12 @@ async function runFit(): Promise<boolean> {
   status('Fitting…');
   if (tab === 'paint') $('paint-info').textContent = 'Fitting the accessory where it is now…';
   $<HTMLButtonElement>('fit').disabled = true;
+  const startedAt = activePoint, startedOn = accessoryManifold;
   await new Promise((r) => setTimeout(r, 20)); // let the status paint
   try {
+    // the position or the model changed while the status painted (a finished part's own placing, started just
+    // before another position was chosen): that fit was not asked for there
+    if (activePoint !== startedAt || accessoryManifold !== startedOn) return false;
     profile.clearance = Number($<HTMLInputElement>('clearance').value);
     const t0 = performance.now();
     let frame: number[];
@@ -1224,6 +1378,18 @@ async function runFit(): Promise<boolean> {
       frame = placementMatrix(band.point, rest);
       showBand(r.band); // with its tabs as long as the accessory has room for, or none
       $('neck-info').textContent = band.tabs.length ? (r.tabLength ? `Fitted with ${r.tabLength.toFixed(1)} mm tabs; the slots stop ${SLOT_SKIN} mm short of the accessory's front.` : 'Fitted without tabs: the accessory is too thin for slots, so glue it to the band.') : 'Fitted for gluing to the band.';
+    } else if (activePoint === PREFITTED) {
+      // already fitted: put down whole beside the character, nothing carved
+      const pl = placement();
+      frame = placementMatrix(prefittedPoint()!, { ...pl, spin: pl.spin + PREFITTED_SPIN, tilt: [0, 0], sink: 0, up: undefined });
+      fitted = placeAsIs(accessoryManifold, frame);
+    } else if (isFace(activePoint)) {
+      const b = bill();
+      if (!b || !accessoryMesh) throw new Error(`the ${character.word} has no bill to fit a ${activePoint} to`);
+      const r = await fitFace(gooseManifold, accessoryManifold, accessoryMesh, profile, b, facePlacement());
+      fitted = r;
+      frame = r.matrix;
+      $('face-info').textContent = r.holder;
     } else {
       const pl = placement();
       fitted = await fitAccessory(gooseManifold, accessoryManifold, profile, pl);
@@ -1233,7 +1399,13 @@ async function runFit(): Promise<boolean> {
     showFitted(fitted.mesh, tagged?.faceMaterial);
     let carried = '';
     if (carry && paint) {
-      if (carry.on === accessoryManifold) {
+      if (carry.on === accessoryManifold && activePoint === PREFITTED && sameArray(carry.paint.mesh.triangles, paint.mesh.triangles)) {
+        // a finished part only turned or slid: the same faces, so the paint goes back face for face, exactly
+        paint.restore(carry.paint.faceMaterial, carry.paint.trees);
+        paint.recolor();
+        updatePaintInfo();
+        carried = ' The paint moved with it.';
+      } else if (carry.on === accessoryManifold) {
         status('Moving the paint with it…');
         await new Promise((r) => setTimeout(r, 20));
         // a point of the new fit → the accessory's own frame → where that was on the old fit
@@ -1245,14 +1417,30 @@ async function runFit(): Promise<boolean> {
         ]);
         updatePaintInfo();
         carried = ' The paint moved with it.';
+      } else if (carry.prep && accessoryPrep && carry.prep.raw === accessoryPrep.raw) {
+        // the same model prepared another way (turned, scaled, filled, plugged, a puck added or moved): the paint
+        // follows the model itself; what prepare added takes the colour nearest to it
+        status('Moving the paint onto the model as it is prepared now…');
+        await new Promise((r) => setTimeout(r, 20));
+        // a point of the new fit → the accessory's frame now → the loaded model → the accessory's frame then → the old fit
+        const m = new THREE.Matrix4().fromArray(carry.frame).multiply(new THREE.Matrix4().fromArray(carry.prep.transform))
+          .multiply(new THREE.Matrix4().fromArray(accessoryPrep.transform).invert()).multiply(new THREE.Matrix4().fromArray(frame).invert()).elements;
+        paint.transferFrom(carry.paint, (p) => [
+          m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
+          m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
+          m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14],
+        ]);
+        updatePaintInfo();
+        carried = ' The paint followed the model through the new prepare settings.';
       } else carried = ' The accessory itself changed since it was painted, so paint added to it was not carried over.';
     }
     carry = null;
-    fittedFrame = { frame, on: accessoryManifold };
+    fittedFrame = { frame, on: accessoryManifold, prep: accessoryPrep };
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
-    $('fit-result').textContent = `Fitted in ${secs} s: ${fitted.volumeBefore.toFixed(0)} → ${fitted.volumeAfter.toFixed(0)} mm³, ${fitted.bodies} body.` + (fittedBand ? ' The band is a separate part: Export gives both.' : '') + (fitted.warnings.length ? ` Warnings: ${fitted.warnings.join('; ')}` : '');
+    if (activePoint === PREFITTED) $('fit-result').textContent = `Placed as it is beside the ${character.word}: ${fitted.volumeAfter.toFixed(0)} mm³, ${fitted.bodies} bod${fitted.bodies === 1 ? 'y' : 'ies'}. Paint it on the Paint tab, or save it to the library.`;
+    else $('fit-result').textContent = `Fitted in ${secs} s: ${fitted.volumeBefore.toFixed(0)} → ${fitted.volumeAfter.toFixed(0)} mm³, ${fitted.bodies} body.` + (fittedBand ? ' The band is a separate part: Export gives both.' : '') + (fitted.warnings.length ? ` Warnings: ${fitted.warnings.join('; ')}` : '');
     updateExports();
-    status(`Fit done.${carried} Export on the right, or adjust and fit again.`);
+    status(activePoint === PREFITTED ? `Placed beside the ${character.word}, ready to paint.${carried}` : `Fit done.${carried} Export on the right, or adjust and fit again.`);
     return true;
   } catch (err) {
     status(`Fit failed: ${(err as Error).message}`);
@@ -1361,7 +1549,7 @@ $('export-3mf').onclick = () => {
   status(r.note);
 };
 /** The fitted part's file name: the garment's when one was made, else the accessory's point. */
-const exportName = () => (garmentName && !fitted ? garmentName : `accessory.${activePoint}.fitted`);
+const exportName = () => (garmentName && !fitted ? garmentName : activePoint === PREFITTED ? `${stripExt((flatDesign ? flatName : rawName) || 'accessory')}.painted` : `accessory.${activePoint}.fitted`);
 $('export-split').onclick = async () => {
   if (!paint) return;
   const depth = Number($<HTMLInputElement>('split-depth').value) || 1.2;
@@ -2061,16 +2249,26 @@ function renderHandleList() {
 /** After a handle is added, changed or removed: keep it, show it, and fit again when a fitted garment is showing. */
 let refitTimer = 0;
 function handlesChanged(list: PanelHandle[], rebuild = false) {
+  const before = readHandles(), old = handleMarks;
   writeHandles(list);
-  handleMarks = null;
+  // when the fit shown still stands (nothing that pulls or holds changed), its marks stay with their handles
+  const stands = !!handleTarget()?.fitted && handleKey(list) === fittedHandleKey;
+  handleMarks = stands ? list.map((h) => { const k = before.findIndex((b) => b.angle === h.angle && b.z === h.z); return k >= 0 ? old?.[k] ?? null : null; }) : null;
   if (rebuild) renderHandleList();
   else for (const [n, el] of [...$('nat-handle-list').children].entries()) el.classList.toggle('active', n === activeHandle);
   renderHandleMarks();
   clearTimeout(refitTimer);
   if (!handleTarget()?.fitted) return;
-  const again = () => { if (garmentBusy) refitTimer = window.setTimeout(again, 300); else if (handleTarget()?.fitted) void makeGarment('wrap'); };
+  // a handle that neither pulls nor holds changes nothing: the garment shown already is the fit
+  if (handleKey(list) === fittedHandleKey) return;
+  // not while a fit runs or a dot is being dragged: the garment under the cursor would be replaced
+  const again = () => { if (garmentBusy || handleDrag) refitTimer = window.setTimeout(again, 300); else if (handleTarget()?.fitted) void makeGarment('wrap'); };
   refitTimer = window.setTimeout(again, 350);
 }
+/** What the handles do to a fit, as text: the ones that pull or hold. */
+const handleKey = (list: PanelHandle[]) => JSON.stringify(list.filter((h) => h.up || h.around || h.keep).map((h) => [h.angle, h.z, h.size, h.up ?? 0, h.around ?? 0, !!h.keep]));
+/** The handles the garment shown was fitted with. */
+let fittedHandleKey = '[]';
 $('nat-grab').onclick = () => {
   if (!accessoryManifold) { status('Load a model first: a handle takes hold of a part of it.'); return; }
   if (!grabMode && !handleTarget()) { status('Fit the loaded model first, then grab a part of it.'); return; }
@@ -2101,6 +2299,8 @@ function grabAt(e: PointerEvent) {
   activeHandle = list.length - 1;
   setGrabMode(false);
   handlesChanged(list, true);
+  // on a fitted garment the dot sits where it was clicked (the handle's own place is on the model before fitting)
+  if (target.fitted && handleMarks) { handleMarks[list.length - 1] = [hit.point.x, hit.point.y, hit.point.z]; renderHandleMarks(); }
   status(`Handle ${list.length} is on. Drag its dot to slide that part of the fabric, or switch on Keep its shape on the left.`);
 }
 // dragging a handle's dot over the garment slides its part to where the dot is let go: up and down by its height, round the
@@ -2225,6 +2425,7 @@ async function makeGarment(kind: 'shirt' | 'wrap') {
   await new Promise((r) => setTimeout(r, 20));
   try {
     const t0 = performance.now();
+    const handlesNow = natural ? handleKey(readHandles()) : '[]';
     const fit = natural ? await naturalFit(accessoryManifold!, gooseManifold, naturalOptions()) : null;
     const g = fit ? { ...fit, warnings: fit.notes } : kind === 'shirt' ? await contourGarment(gooseManifold, o) : await wrapGarment(accessoryManifold!, gooseManifold, o);
     clearFitted();
@@ -2232,6 +2433,7 @@ async function makeGarment(kind: 'shirt' | 'wrap') {
     garmentParts = g.parts && g.parts.length > 1 ? g.parts.map((p) => fromManifold(p)) : null;
     garmentKind = kind;
     handleMarks = fit?.handles ?? null;
+    fittedHandleKey = handlesNow;
     renderHandleMarks();
     garmentName = kind === 'shirt' ? `shirt.${o.hem}-${o.neck}` : `${rawName.replace(/\.[^.]+$/, '')}.${natural ? 'fitted' : 'wrapped'}`;
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
@@ -2394,7 +2596,7 @@ const slotsMaterials = {
 const SLOT_VERSION_NOTES: Record<Character['id'], Record<string, string>> = {
   goose: {
     side: 'A rectangular bore square to the channel; the keys are flat bars that lie on a side to print.',
-    upright: 'The same bore; the belly keys get a level inner end and print standing on it, upside down, so their outer face has the belly\'s own layer lines. The head key still lies on its side.',
+    upright: 'The same bore; the belly keys get a level inner end and print standing on it, upside down, so their outer face has the belly\'s own layer lines. The head key still lies on its side, and wing keys that carry their magnets lie down too, pocket up.',
     swept: 'The magnet\'s own shape swept along the channel, so the channel is as small as it can be; the keys have six sloping sides and lie on the seat\'s face plane to print.',
   },
   otter: {
@@ -2419,6 +2621,9 @@ function slotOptions(): SlotOptions {
     keyClear: n('slots-key-clear', DEFAULT_SLOTS.keyClear),
     keyGap: n('slots-gap', DEFAULT_SLOTS.keyGap),
     boreStart: DEFAULT_SLOTS.boreStart,
+    cradle: character.id === 'goose' && $<HTMLInputElement>('slots-cradle').checked
+      ? { clear: n('slots-cradle-clear', DEFAULT_SLOTS.cradle!.clear), slack: DEFAULT_SLOTS.cradle!.slack }
+      : null,
     tongue: character.id === 'goose' && $<HTMLInputElement>('slots-tongue').checked
       ? { proud: n('slots-proud', 1.5), clear: n('slots-tongue-clear', 0.15), size: [n('slots-tongue-w', 6), n('slots-tongue-h', 2)], offset: DEFAULT_SLOTS.tongue!.offset }
       : null,
@@ -2585,7 +2790,7 @@ function savedState(): SavedState {
 function applySaved(st: SavedState) {
   positions.clear();
   for (const [k, v] of st.positions) positions.set(k, v);
-  if (st.activePoint === 'neck' || profile.points[st.activePoint]) activePoint = st.activePoint;
+  if (st.activePoint === 'neck' || st.activePoint === PREFITTED || profile.points[st.activePoint] || (isFace(st.activePoint) && bill())) activePoint = st.activePoint;
   // a build saved before the natural fit existed was wrapped: it opens as it was made
   if (!('cloth-fit' in st.inputs)) { $<HTMLSelectElement>('cloth-fit').value = 'wrap'; legacyWrap = true; }
   writeInputs(st.inputs);
@@ -2682,6 +2887,10 @@ async function saveToLibrary() {
     if (paint) { files['part.bin'] = encodePart(paint); files['part.3mf'] = painted3mf().bytes; }
     const now = Date.now();
     const reuse = currentBuild && !answer.asNew ? currentBuild : null;
+    const store = libraryStore();
+    // saving over a build keeps what it was as the newest version in its history, so any earlier save can be opened again
+    const past = reuse ? await pushVersion(reuse, Object.keys(files), (f) => store.read(reuse.id, f)) : null;
+    if (past) Object.assign(files, past.files);
     const used = paint?.materialsUsed();
     const meta: BuildMeta = {
       version: 1,
@@ -2696,42 +2905,53 @@ async function saveToLibrary() {
       fitted: !!paint,
       faces: paint?.count,
       colours: used ? palette.filter((_, i) => used.has(i)).map((m) => ({ name: m.name, color: m.color })) : undefined,
-      files: Object.keys(files),
+      files: Object.keys(files).filter((f) => !f.startsWith('history/')),
+      history: past ? past.history : undefined,
+      // a variant (Save as new) remembers the build it came from; a save over one keeps the link it had
+      origin: reuse ? reuse.origin : currentBuild ? { id: currentBuild.id, name: currentBuild.name } : undefined,
     };
-    const store = libraryStore();
     await store.save(meta, files);
-    // files an older save had that this one does not (a part fitted then, or another source file) go
-    if (reuse && store.kind === 'desktop') for (const f of reuse.files) if (!meta.files.includes(f)) await (await import('@tauri-apps/api/core')).invoke('library_remove', { path: `${meta.id}/${f}` }).catch(() => {});
+    // files an older save had that this one does not (a part fitted then, or another source file) go; the history has its own copies
+    if (reuse) for (const f of reuse.files) if (!meta.files.includes(f)) await store.removePath(meta.id, f);
+    for (const d of past?.dropped ?? []) await store.removePath(meta.id, d);
     currentBuild = meta;
     updateLibraryButtons();
-    status(`Saved ${meta.name} to the library${paint ? ' with its fitted part and paint' : ''}.`);
+    status(`Saved ${meta.name} to the library${paint ? ' with its fitted part and paint' : ''}.${past ? ` The previous save is kept in its history (${past.history.length} version${past.history.length === 1 ? '' : 's'}).` : ''}`);
   } catch (err) {
     status(`Could not save to the library: ${(err as Error).message}`);
   }
 }
 
 let opening = false;
-/** Opens a saved build in the editor: its file, its settings, the fit and the paint. */
-async function openBuild(meta: BuildMeta) {
+/**
+ * Opens a saved build in the editor: its file, its settings, the fit and the
+ * paint; or, given `version`, one of its earlier saves (from the same source
+ * model, refitted with that save's settings). Saving it then makes that the
+ * build's present state, with the one before it kept in the history.
+ */
+async function openBuild(meta: BuildMeta, version?: BuildVersion, refit = false) {
   if (opening || fitting) return;
   opening = true;
   const store = libraryStore();
+  // a version's own copies, else the build's present files
+  const has = (f: string) => (version ? version.files.includes(f) : meta.files.includes(f));
+  const readFile = (f: string) => store.read(meta.id, version && version.files.includes(f) ? historyPath(version.at, f) : f);
   try {
-    status(`Opening ${meta.name}…`);
-    const stateBytes = await store.read(meta.id, 'state.json');
+    status(`Opening ${meta.name}${version ? ` as saved ${new Date(version.at).toLocaleString()}` : ''}…`);
+    const stateBytes = has('state.json') ? await readFile('state.json') : null;
     if (!stateBytes) throw new Error('its settings file is missing');
     const st = bytesJson<SavedState>(stateBytes);
-    const srcName = meta.files.find((f) => f.startsWith('source-'));
-    const src = srcName ? await store.read(meta.id, srcName) : null;
+    const srcName = (version?.files.find((f) => f.startsWith('source-'))) ?? meta.files.find((f) => f.startsWith('source-'));
+    const src = srcName ? await readFile(srcName) : null;
     if (srcName && !src) throw new Error('its model file is missing');
-    const part = st.fitted && meta.files.includes('part.bin') ? await store.read(meta.id, 'part.bin') : null;
+    const part = st.fitted && has('part.bin') ? await readFile('part.bin') : null;
     clearModel();
     // the character it was made for comes back first, so the positions and the fit are its own
     if (characterOf(st.character).id !== character.id) await loadCharacter(characterOf(st.character).id);
     setTab(st.garment ? 'clothing' : 'accessory');
     const before = () => applySaved(st);
     if (src) {
-      const file = new File([src as BlobPart], meta.sourceName || srcName!.slice(7));
+      const file = new File([src as BlobPart], (!version || meta.files.includes(srcName!) ? meta.sourceName : '') || srcName!.slice(7));
       if (meta.kind === 'picture') await loadFlat(file, { settings: st.flatImageSettings ?? {}, before });
       else await loadFile(file, !!st.garment, before);
       if (!rawModel && !flatDesign) throw new Error('its model could not be loaded again');
@@ -2741,17 +2961,28 @@ async function openBuild(meta: BuildMeta) {
     setPalette(st.palette);
     let note = '';
     if (st.garment) await makeGarment(st.garment);
-    else if (st.fitted) await runFit();
+    else if (st.fitted || activePoint === PREFITTED) await runFit(); // a prefitted part is always shown whole
     if (part && paint) note = restorePaint(part);
     else if (st.fitted && !paint) note = ' The fit did not come out this time; see the status above and fit again.';
     controls.target.fromArray(st.camera.target);
     camera.position.fromArray(st.camera.position);
     controls.update();
     idMap = null;
-    setTab(st.tab === 'paint' && paint ? 'paint' : st.garment ? 'clothing' : st.tab === 'hole' ? 'hole' : 'accessory');
+    setTab(refit ? (st.garment ? 'clothing' : 'accessory') : st.tab === 'paint' && paint ? 'paint' : st.garment ? 'clothing' : st.tab === 'hole' ? 'hole' : 'accessory');
     currentBuild = meta;
     updateLibraryButtons();
-    status(`Opened ${meta.name}.${note} Save to library keeps your changes.`);
+    if (refit && !st.garment) {
+      // back to the original model, placed with the saved settings and ready to change: the fitted part goes, its paint
+      // is held to go onto the next fit (whether the placement, the magnet, or the prepare settings change)
+      clearFitted();
+      updatePreview();
+      status(`${meta.name} is ready to refit from ${meta.sourceName || 'its original'} with its saved settings.${note} Change the side, size, fill or plug, the position, sink, spin or magnet, then Fit; the paint follows. Save to library keeps the earlier fit in its history.`);
+      return;
+    }
+    if (refit) { status(`${meta.name}: change the garment's settings here and make it again.${note} Save to library keeps the earlier one in its history.`); return; }
+    status(version
+      ? `Opened ${meta.name} as it was saved ${new Date(version.at).toLocaleString()}.${note} Save to library makes this its present version; the present one stays in the history.`
+      : `Opened ${meta.name}.${note} Save to library keeps your changes.`);
   } catch (err) {
     status(`Could not open ${meta.name}: ${(err as Error).message}`);
   } finally {
@@ -2817,6 +3048,9 @@ if (isDesktop()) document.documentElement.classList.add('desktop');
     return { min, max };
   },
   get moveMode() { return moveMode; },
+  /** the fitted (or prefitted, placed) part's box in the world, and the character's */
+  get fittedBox() { if (!paint) return null; const b = new THREE.Box3().setFromObject(fittedObject!); return { min: b.min.toArray(), max: b.max.toArray() }; },
+  get characterBox() { return characterBox?.box ?? null; },
   get slots() { const b = slotsBuilt ?? figureBuilt; return b ? { channels: Object.keys(b.channels), objects: slotsObjects?.map((o) => o.name) ?? [], shown: slotsGroup.visible && slotsGroup.children.length, notes: b.notes } : null; },
   get character() { return characterReady; },
   lookAt(target: V3, position: V3) { controls.target.set(...target); camera.position.set(...position); controls.update(); },

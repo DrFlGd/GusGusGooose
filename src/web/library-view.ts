@@ -5,13 +5,13 @@
 
 import { dialog, h } from './prepare-image.ts';
 import { characterOf } from '../characters.ts';
-import { KIND_WORDS, libraryStore, matches, newId, parseTags, pointWords, safeName, type BuildMeta, type Collection } from './library-store.ts';
+import { historyPath, KIND_WORDS, libraryStore, matches, newId, parseTags, pointWords, safeName, type BuildMeta, type BuildVersion, type Collection } from './library-store.ts';
 
 export { matches, parseTags };
 
 export interface LibraryHost {
-  /** opens a saved build in the editor */
-  open(meta: BuildMeta): Promise<void>;
+  /** opens a saved build in the editor, or one of its earlier saves; `refit` puts it back on the original model, unfitted, to change and fit again */
+  open(meta: BuildMeta, version?: BuildVersion, refit?: boolean): Promise<void>;
   status(s: string): void;
   /** hands an export to the browser download or the desktop Save dialog */
   saveFile(name: string, bytes: Uint8Array): Promise<boolean>;
@@ -26,6 +26,9 @@ type Filter = { kind: 'all' } | { kind: 'unfiled' } | { kind: 'collection'; id: 
 type Sort = 'updated' | 'name' | 'created';
 
 const when = (t: number) => new Date(t).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+const whenExactly = (t: number) => new Date(t).toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+/** Where a build sits, in words: on a position of its character, or beside it when it came already fitted. */
+const placeWords = (m: { point: string; character?: string }) => (m.point === 'prefitted' ? `prefitted, beside the ${characterOf(m.character).word}` : `on the ${characterOf(m.character).word}'s ${pointWords(m.point)}`);
 
 export class LibraryView {
   private store = libraryStore();
@@ -287,12 +290,15 @@ export class LibraryView {
     };
     const info = [
       ['Made from', m.sourceName || (m.kind === 'garment' ? 'the goose body (a plain shirt)' : '—')],
-      ['Kind', KIND_WORDS[m.kind] + (m.point ? `, on the ${characterOf(m.character).word}'s ${pointWords(m.point)}` : '')],
+      ['Kind', KIND_WORDS[m.kind] + (m.point ? `, ${placeWords(m)}` : '')],
       ['Fitted part', m.fitted ? `${(m.faces ?? 0).toLocaleString()} faces` : 'not fitted yet'],
       ['Created', when(m.created)],
       ['Last edited', when(m.updated)],
     ];
     const exportable = m.files.includes('part.3mf');
+    const origin = m.origin ? this.builds.find((b) => b.id === m.origin!.id) : undefined;
+    const history = [...(m.history ?? [])].reverse(); // newest first
+    const swatches = (cs?: { name: string; color: string }[]) => (cs?.length ? h('span', { class: 'lib-version-colours' }, ...cs.map((c) => h('span', { class: 'chip-swatch', title: c.name, style: { background: c.color } }))) : null);
     el.replaceChildren(
       h('section', { class: 'group-static' },
         h('h2', { class: 'panel-title' }, 'Build'),
@@ -300,6 +306,9 @@ export class LibraryView {
         h('div', { class: 'row' }, h('label', { class: 'btn file-btn' }, thumbFile, 'Replace picture…')),
         h('div', { class: 'export', style: { marginTop: '12px' } },
           h('button', { type: 'button', id: 'lib-open', class: 'primary export-btn', onclick: () => void this.host.open(m) }, h('span', null, 'Open in editor'), h('small', null, 'Loads the model, its settings and its paint to keep working on it')),
+          h('button', { type: 'button', id: 'lib-refit', class: 'export-btn', disabled: !m.sourceName && m.kind !== 'garment', onclick: () => void this.host.open(m, undefined, true) },
+            h('span', null, 'Refit'),
+            h('small', null, m.kind === 'garment' ? 'Opens the garment\'s settings to change and make it again' : `Back to ${m.sourceName || 'the original model'} with its saved side, size, fill, plug, position and magnet, to change and fit again; the paint follows`)),
           h('button', { type: 'button', id: 'lib-export', class: 'export-btn', disabled: !exportable, onclick: () => void this.exportBuild(m) }, h('span', null, '3MF with colours'), h('small', null, exportable ? 'The fitted part as it was saved, without opening it' : 'Fit it in the editor and save again to export from here')))),
       h('section', { class: 'group-static' },
         h('label', null, 'Name', name),
@@ -310,9 +319,28 @@ export class LibraryView {
       h('section', { class: 'group-static' },
         h('dl', { class: 'lib-info' }, ...info.flatMap(([k, v]) => [h('dt', null, k), h('dd', null, v)])),
         m.colours?.length ? h('div', { class: 'lib-colours' }, ...m.colours.map((c) => h('span', { class: 'lib-colour', title: c.name }, h('span', { class: 'chip-swatch', style: { background: c.color } }), c.name))) : null,
+        m.origin ? h('p', { class: 'small muted lib-origin' }, 'A variant of ',
+          origin ? h('button', { type: 'button', class: 'link', onclick: () => { this.selected = origin.id; this.render(); } }, origin.name) : h('span', null, `${m.origin.name} (no longer in the library)`), '.') : null,
         h('div', { class: 'row' },
           h('button', { type: 'button', id: 'lib-duplicate', onclick: () => void this.duplicate(m) }, 'Duplicate'),
           h('button', { type: 'button', id: 'lib-delete', class: 'danger', onclick: () => this.confirmDelete(m) }, 'Delete'))),
+      h('section', { class: 'group-static', id: 'lib-history' },
+        h('h2', { class: 'panel-title' }, 'History'),
+        h('p', { class: 'small muted' }, history.length
+          ? `Every save over this build keeps the one before it, made from the same ${m.sourceName ? 'model' : 'start'} with that save's settings and paint. Open one to go back to it, or Refit it to change its settings and fit again; saving it then makes it the present version.`
+          : 'Each time you save over this build, the save before it is kept here, so you can go back to it or change it from there. The model it was made from and every setting are kept with it.'),
+        h('ol', { class: 'lib-versions' },
+          h('li', { class: 'lib-version current' },
+            h('span', { class: 'lib-version-when' }, whenExactly(m.updated)),
+            h('span', { class: 'lib-version-what small muted' }, ['present version', m.point ? placeWords(m) : '', m.fitted ? `${(m.faces ?? 0).toLocaleString()} faces` : 'not fitted'].filter(Boolean).join(' · ')),
+            swatches(m.colours)),
+          ...history.map((v, i) => h('li', { class: 'lib-version', 'data-at': String(v.at) },
+            h('span', { class: 'lib-version-when' }, whenExactly(v.at)),
+            h('span', { class: 'lib-version-what small muted' }, [v.point ? placeWords({ point: v.point, character: m.character }) : '', v.fitted ? `${(v.faces ?? 0).toLocaleString()} faces` : 'not fitted'].filter(Boolean).join(' · ')),
+            swatches(v.colours),
+            h('span', { class: 'lib-version-open' },
+              h('button', { type: 'button', id: i === 0 ? 'lib-version-latest' : undefined, onclick: () => void this.host.open(m, v) }, 'Open'),
+              h('button', { type: 'button', class: 'lib-version-refit', title: 'From the original model with this save\'s settings, ready to change and fit again', onclick: () => void this.host.open(m, v, true) }, 'Refit')))))),
     );
   }
 
@@ -337,8 +365,11 @@ export class LibraryView {
     try {
       const files: Record<string, Uint8Array> = {};
       for (const f of m.files) { const b = await this.store.read(m.id, f); if (b) files[f] = b; }
+      const history: Record<string, Uint8Array> = {};
+      for (const v of m.history ?? []) for (const f of v.files) { const b = await this.store.read(m.id, historyPath(v.at, f)); if (b) history[historyPath(v.at, f)] = b; }
       const now = Date.now();
-      const copy: BuildMeta = { ...m, id: newId(), name: `${m.name} copy`, created: now, updated: now, files: Object.keys(files), tags: [...m.tags] };
+      const copy: BuildMeta = { ...m, id: newId(), name: `${m.name} copy`, created: now, updated: now, files: Object.keys(files), tags: [...m.tags], origin: { id: m.id, name: m.name } };
+      Object.assign(files, history);
       await this.store.save(copy, files);
       this.selected = copy.id;
       await this.refresh();

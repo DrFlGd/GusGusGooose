@@ -2,6 +2,7 @@
 //
 //   node src/build-slots.ts [goose/goose.3mf] [--voids goose/goose-voids.3mf] [--out goose/goose-slots.3mf] [--parts dir]
 //                           [--style swept|flat] [--key side|upright] [--clear 0.15] [--key-clear 0.2] [--gap 1] [--proud 1.5] [--no-tongue]
+//                           [--no-cradle] [--cradle-clear 0.05]
 
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -28,10 +29,11 @@ if (process.argv[1]?.endsWith('build-slots.ts')) {
     channelClear: Number(opt('clear') ?? DEFAULT_SLOTS.channelClear),
     keyClear: Number(opt('key-clear') ?? DEFAULT_SLOTS.keyClear),
     keyGap: Number(opt('gap') ?? DEFAULT_SLOTS.keyGap),
+    cradle: flag('no-cradle') ? null : { ...DEFAULT_SLOTS.cradle!, clear: Number(opt('cradle-clear') ?? DEFAULT_SLOTS.cradle!.clear) },
     tongue: flag('no-tongue') ? null : { ...DEFAULT_SLOTS.tongue!, proud: Number(opt('proud') ?? DEFAULT_SLOTS.tongue!.proud) },
   };
   const parts = read3mf(src), voidParts = read3mf(voidsPath);
-  console.log(`${parts.length} parts in ${src}, voids from ${voidsPath}; ${options.style} channels, ${options.keyEnd === 'level' ? 'upright' : 'side'} keys, clearances ${options.channelClear}/${options.keyClear}, gap ${options.keyGap}${options.tongue ? `, tongue ${options.tongue.proud} mm proud` : ', no tongue'}`);
+  console.log(`${parts.length} parts in ${src}, voids from ${voidsPath}; ${options.style} channels, ${options.keyEnd === 'level' ? 'upright' : 'side'} keys, clearances ${options.channelClear}/${options.keyClear}, gap ${options.keyGap}${options.cradle ? `, wing keys carry their magnets (pocket ${options.cradle.clear} mm/side)` : ''}${options.tongue ? `, tongue ${options.tongue.proud} mm proud` : ', no tongue'}`);
   const b = await buildSlots(parts, voidParts, options);
   const objects = layoutBuild(b);
   writeFileSync(out, write3mfBuild(objects, b.materials, 'Gus Gus Goose, slide-in magnets'));

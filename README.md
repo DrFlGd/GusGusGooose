@@ -34,6 +34,27 @@ paint back on, so the build can be changed and saved over or saved as new.
 Collections can be added, renamed and removed; builds can be duplicated,
 deleted, given another picture or exported as 3MF without opening them.
 
+Each save over a build keeps the one before it in the build's **History**
+(the last 20, under `history/<time>/` in its folder, sharing the source model
+when it did not change): any of them opens again from the same original model
+with its own settings and paint, to go back to it or change it from there, and
+saving it makes it the present version. *Save as new* and *Duplicate* make a
+variant that names the build it came from.
+
+*Refit* (in the Library, for the build or any version in its history) opens
+the original model with every saved setting (side, size, fill, plug, position,
+sink, spin, magnet and pocket) on the Accessory tab, unfitted, to change and
+fit again. The paint follows: through a change of placement, and through a
+change of the prepare settings too, since prepare records where each point of
+the loaded model went (`Prepared.transform`).
+
+A finished accessory that is already fitted (here or elsewhere) goes in the
+**Prefitted** position: it stands on the plate beside the character as it is,
+solid with its colours straight away, with no carving, pocket or Fit. Spin and
+slide move it (its paint goes with it, face for face); paint, recolour, export
+and save variants as with any fitted part. `node scripts/prefitted-smoke.mjs
+[model]` drives this and the history headlessly after `npx vite build`.
+
 On the desktop each build is a folder of plain files in
 `Gus Gus Goose Library` next to the app (with `Gus Gus Goose settings.json`
 beside it), so the app and its builds move or copy together; when the
@@ -326,7 +347,8 @@ guess is wrong, and add `"polarityOut": "N"` or `"S"` per point once known.
 - `src/cli.ts` `detect`, `fit`, `hole`, `shirt`, `natural` and `wrap` commands
 - `src/web/` the browser app (three.js viewer, panel, same pipeline in Manifold WASM); `library-store.ts` and `library-view.ts` the library, `src/part-file.ts` a saved part with its paint
 - `src-tauri/` the desktop shell: the library's file commands and the Save dialog for exports
-- `scripts/smoke.mjs` headless Playwright run of the built app; `scripts/library-smoke.mjs` the same for the library, `scripts/natural-smoke.mjs` for the natural clothing fit
+- `scripts/smoke.mjs` headless Playwright run of the built app; `scripts/library-smoke.mjs` the same for the library, `scripts/natural-smoke.mjs` for the natural clothing fit; `scripts/prefitted-smoke.mjs` prefitted parts and build history
+- `src/prefitted.ts` where a prefitted part stands beside the character, and placing it whole
 - `test/` end-to-end test on a synthetic goose (sphere with four voids)
 - `goose/` the bundled goose model and its fit profile, and the otter's and the bear's (`otter.stl`, `otter-colors.json`, `otter-profile.json`, and the same for `bear`)
 - `characters/otter/otter-source.stl` Jerred's otter model, the source of `npm run build-otter`; `characters/bear/bear-source.stl` his "Bear V1", simplified to 0.02 mm, the source of `npm run build-bear`

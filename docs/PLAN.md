@@ -487,6 +487,22 @@ elsewhere):
   7.7 mm through the seat's thickness because the magnet travels obliquely
   to its own faces; it only becomes snug at the seat. A white key fills each
   channel and sits flush.
+- **Wing keys carry their magnets** (Jerred, 2026-11-29: a loose magnet up
+  49 mm of channel was fiddly). Each wing key reaches up to 1.5 mm short of
+  where the bore starts at the seat, and its end is a pocket: the magnet
+  void, 0.05 mm/side wider across the magnet's face, from the magnet's inner
+  face out through the seat's outer face, so the magnet drops in from the
+  outside and its face stands proud of the key. The key's outer side stays
+  0.4 mm under the seat's outer-face plane. Pushed home, the magnet's face
+  meets the seat's outer face first; the key alone has 1.5 mm more travel
+  (0.65 mm for the swept style), so the magnet sits flat on the skin wall.
+  The pocket holds the magnet's lower corner (about 40% of it, the part
+  past the seat's centre plane: the bore starts there). Feather-edged fins
+  where the pocket meets the bore's side walls are trimmed below 0.8 mm.
+  These keys always print lying down, pocket up (no level end). The head key
+  is unchanged (Jerred: the head is fine). `SlotOptions.cradle` (null for
+  the old keys), `ChannelSpec.cradle`, `--no-cradle`, and a switch in the
+  Goose tab.
 - **Beak**: nothing to do. Its magnet already slides in from the back face
   along a slot (`slots` in the profile); the beak is printed on its own in
   orange, loaded, and glued to the face over the head key.
@@ -672,6 +688,46 @@ code through `SLIDE_IN_CHARACTERS` (plans, materials, title). The paw
 points are `mode: 'open'`, so they have no channel and stay open in the
 print; the accessory pockets follow each point's own seat, so a paw
 accessory gets an 8 mm pocket by default.
+
+## Masks, mustaches and beards on the bill (Jerred, 2026-12-01)
+
+Jerred dropped the other-goose importer (PR #8) for two kinds of face piece
+made from downloaded models, both held by the bill's magnet, which faces
+down from its underside:
+
+- **Masks** cover the face round the bill. Either the bill stays inside
+  ("covered", the mask's inside a chosen gap in front of the tip) or the
+  mask's front is cut out in the bill's outline ("through") and it slides
+  over the bill, its back a chosen distance in front of the face.
+- **Facial hair**: a mustache rests on top of the bill and a band round the
+  bill carries it down to the magnet; a beard hangs under the bill from it.
+
+**How it works** (`src/face.ts`). `billOf` reads the bill from the goose's
+orange faces within 30 mm of the beak magnet: its base is the middle of
+the seam with the white faces, the tip its farthest point (bill 17 mm long,
+pointing 16 degrees down). Masks and beards stand upright, facing level
+along the bill; a mustache lies on the bill's top, its top towards the
+head. A downloaded relief (front +Z, top +Y) goes on as it is; Prepare's
+side that meets the goose is the back (mask, beard) or underside
+(mustache). `faceMatrix` places the piece (a covered mask by rays along
+the bill through a 3 mm disc round the tip). `fitFace` adds the holder
+(a puck under the bill round the pocket, joined by a bar along the bill to
+the nearest of the piece, kept inside the piece's hull; for a mustache the
+band plus the puck), then carves the goose grown by the clearance and
+swept along the way the piece goes on (back along the bill for masks and
+mustaches, up the magnet axis for beards; 0.5 mm steps unioned by doubling),
+so nothing hooks; a "through" mask also loses the bill's outline straight
+out of its front. Then the usual pocket and checks (`finishFit`, shared
+with `fitAccessory`). Fits take 5 to 15 s.
+
+**App.** Three positions after the neck, for a character with a bill:
+`mask`, `mustache`, `beard`, each with its own placement; the face panel
+holds the bill choice, the gap and the holder. The rotation rings and the
+Prepare puck are off there (the holder replaces it). Pictures work too:
+their mount is turned off and the holder takes over.
+
+Tests: `test/face.test.ts` (stand-in shapes in `test/face-standins.ts`, only
+for the tests); `node scripts/face-smoke.ts` after `npx vite build`.
 
 ## Still needed from Jerred
 
