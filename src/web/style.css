@@ -274,6 +274,18 @@ button.icon.on, button.on { background: var(--accent-soft); color: var(--accent)
 .lib-info dd { margin: 0; overflow-wrap: anywhere; }
 .lib-colours { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .lib-colour { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
+/* the library's history of a build: the present save, then earlier ones to open again */
+.lib-versions { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.lib-version { display: grid; grid-template-columns: 1fr auto; grid-template-areas: "when open" "what open" "colours open"; align-items: center; gap: 2px 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.lib-version.current { border-color: var(--accent); background: var(--accent-soft); }
+.lib-version-when { grid-area: when; font-size: 12.5px; font-weight: 600; }
+.lib-version-what { grid-area: what; }
+.lib-version-colours { grid-area: colours; display: flex; gap: 4px; }
+.lib-version-colours .chip-swatch { width: 12px; height: 12px; }
+.lib-version-open { grid-area: open; }
+.lib-origin { margin: 10px 0 0; }
+button.link { min-height: 0; padding: 0; border: 0; background: none; color: var(--accent); text-decoration: underline; font-size: inherit; }
+button.link:hover:not(:disabled) { background: none; }
 #library-detail label { margin-top: 10px; }
 #library-detail label:first-child { margin-top: 0; }
 input[type='search'], textarea { width: 100%; min-height: 32px; margin-top: 4px; padding: 5px 9px; background: var(--panel); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); }
@@ -297,16 +309,3 @@ button.danger:hover:not(:disabled) { border-color: var(--err); }
 .settings label.check span { font-size: 13px; }
 /* a dialog without a set height sizes to its body (WebKit collapses a flex: 1 body to nothing there) */
 .dialog:not(.wide) .dialog-body { flex: 0 1 auto; }
-
-/* the library's history of a build: the present save, then earlier ones to open again */
-.lib-versions { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-.lib-version { display: grid; grid-template-columns: 1fr auto; grid-template-areas: "when open" "what open" "colours open"; align-items: center; gap: 2px 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
-.lib-version.current { border-color: var(--accent); background: var(--accent-soft); }
-.lib-version-when { grid-area: when; font-size: 12.5px; font-weight: 600; }
-.lib-version-what { grid-area: what; }
-.lib-version-colours { grid-area: colours; display: flex; gap: 4px; }
-.lib-version-colours .chip-swatch { width: 12px; height: 12px; }
-.lib-version-open { grid-area: open; }
-.lib-origin { margin: 10px 0 0; }
-button.link { min-height: 0; padding: 0; border: 0; background: none; color: var(--accent); text-decoration: underline; font-size: inherit; }
-button.link:hover:not(:disabled) { background: none; }
