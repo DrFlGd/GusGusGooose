@@ -7,7 +7,7 @@
 //   node src/cli.ts shirt [--hem 46] [--neck 108] [--thickness 1.6] [--clearance 0.4] [--collar tilt|drop] [--collar-gap 1]
 //                         [--neckline v|scoop|crew --neckline-depth 14 --neckline-width 45] [--collar-height 0] [--fabric plain|ribbed|puffer --fabric-depth 0.4 --fabric-pitch 48]
 //                         [--buttons 0 --button-dia 3 --placket] [--hem-band 0] [--stripes 0] [--out shirt.stl]
-//   node src/cli.ts natural --garment hoodie.3mf [--size 0.9] [--bottom 40 --top 124] [--turn 0] [--back 0 --left 0] [--max-push 4] [--min-wall 1.2] [--clearance 0.4] [--plain from,to,factor] [--band 10,60] [--crop left,right,front,back] [--shift 2,-1] [--smooth-model 3] [--collar tilt|drop] [--split sides|front-back] [--blur 5] [--out hoodie.natural.stl]
+//   node src/cli.ts natural --garment hoodie.3mf [--size 0.9] [--bottom 40 --top 124] [--turn 0] [--back 0 --left 0] [--max-push 4] [--min-wall 1.2] [--clearance 0.4] [--plain from,to,factor] [--band 10,60] [--crop left,right,front,back] [--shift 2,-1] [--smooth-model 3] [--collar tilt|drop] [--split sides|front-back] [--handles "angle,height,size,up,around,keep;…"] [--blur 5] [--out hoodie.natural.stl]
 //   node src/cli.ts wrap --garment sweater.3mf [--mode auto|shell|solid] [--keep-top 30] [--floor auto|0] [--turn 15] [--shift 2,-1] [--band 10,60] [--crop left,right,front,back] [--liner 1.2] [--smooth-model 3] [--no-repair --voxel 0.6] [--neck-spread 4 --neck-spread-height 15] [--axis-to-neck 1] [--split sides|front-back --form-fit --split-magnets 3 --split-magnet-dia 3 --split-magnet-thick 1] [--hem 46 --neck 108 ...] [--out sweater.fitted.stl]
 //
 // `detect` finds the magnet voids in the goose and writes the fit profile.
@@ -207,12 +207,15 @@ async function natural() {
     garmentCrop: arg('crop')?.split(',').map(Number) as [number, number, number, number] | undefined, garmentShift: arg('shift')?.split(',').map(Number) as [number, number] | undefined,
     smoothModel: num('smooth-model'), collar: arg('collar') as 'tilt' | 'drop' | undefined, split: arg('split') as GarmentOptions['split'],
     splitMagnets: num('split-magnets'), splitMagnetDiameter: num('split-magnet-dia'), splitMagnetThickness: num('split-magnet-thick'),
+    // --handles angle,height,size,up,around,keep;… (angle in degrees from the front, 180 = the back; keep is 1 or 0)
+    handles: arg('handles')?.split(';').map((h) => h.split(',').map(Number)).map(([angle, z, size, up, around, keep]) => ({ angle, z, size, up: up || 0, around: around || 0, keep: !!keep })),
   });
   const out = arg('out', garmentPath.replace(/\.(stl|obj|3mf)$/i, '') + '.natural.stl')!;
   writeStl(out, r.mesh);
   writeParts(out, r.parts);
   console.log(`fitted ${garmentPath} to the goose keeping its shape: ${r.solid.volume().toFixed(0)} mm³ in ${((performance.now() - t0) / 1000).toFixed(1)} s`);
   for (const n of r.notes) console.log(`  ${n}`);
+  if (r.handles) console.log(`  handles at ${r.handles.map((h) => (h ? h.map((v) => v.toFixed(1)).join(',') : 'off the model')).join(' ; ')}`);
   console.log(`written to ${out}`);
 }
 

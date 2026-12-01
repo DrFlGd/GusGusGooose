@@ -207,6 +207,30 @@ model as its designer made it and changes only what the goose needs:
    no limit the wall is carried out over the tail: *cover the back and
    tail*, which keeps the garment closed but stretches the back.
 
+Grab handles (Jerred, 2026-12-01: "grab an area and slide it up or down
+the goose model, like literally pulling the fabric around the model", and
+"click a section to keep more or less in place and stretch areas more
+around it"). A handle is a place on the garment as it stands before
+fitting (angle from the front, height, patch size) with two things it can
+do:
+
+- Pull. Before anything is measured, the patch is slid in angle and
+  height by the set millimetres; the fabric round it follows with a
+  smooth falloff that is wider for a longer pull, the side it moves toward
+  bunches up without folding, and the top and bottom edges stay. The carve
+  and ease then run on the moved model, so the fit holds.
+- Keep its shape. After the ease, the patch is put back in the shape it
+  had and laid on the body as one rigid piece (the rotation between the
+  planes through it before and after), blended into the wall round it; the
+  moved model is then measured again and eased where the wall came out
+  short. It is off by default: on plain stretched fabric it shows as a
+  slight island, so it is for features (a hood's lip, a pocket, a badge).
+
+In the app a handle is made with *Grab a part* and a click, its dot is
+dragged over the garment to set the pull, and the fit runs again on
+release. Handles are saved with the build. Not done: the fabric does not
+move live under the pointer, and handles belong to the natural fit only.
+
 The model's colours ride through as they do in the wrap, the halves split
 the same way, and the ghost shows the placement before fitting. A build
 saved before this opens with the wrap it was made with. The collar hole is

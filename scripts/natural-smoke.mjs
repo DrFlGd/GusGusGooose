@@ -88,6 +88,45 @@ console.log('3.', covered);
 check(!covered.includes('opened'), 'the covered back was opened');
 await page.screenshot({ path: join(out, 'natural-3-back-covered.png') });
 
+// 3b. a handle: grabbed on the covered garment it keeps that part in its own shape; its row slides it, and so does dragging its dot
+const resultHas = (text) => page.waitForFunction((t) => document.getElementById('cloth-result').textContent.includes(t) && !document.getElementById('wrap-garment').disabled, text, { timeout: 120000 });
+await page.click('#view-side');
+await page.waitForTimeout(600);
+await page.click('#nat-grab');
+check(await page.evaluate(() => document.getElementById('nat-grab').textContent.startsWith('Click the garment')), 'Grab a part did not wait for a click');
+const stage = await page.locator('#view').boundingBox();
+const cx = stage.x + stage.width / 2, cy = stage.y + stage.height * 0.55;
+await page.mouse.click(cx, cy);
+await page.waitForSelector('.handle-row');
+const placed = await page.evaluate(() => JSON.parse(document.getElementById('nat-handles').value));
+console.log('3b.', JSON.stringify(placed), '|', (await status()).slice(0, 60));
+check(placed.length === 1 && !placed[0].keep && placed[0].r > 5, 'the handle was not placed on the garment');
+await page.fill('.handle-row [data-k="up"]', '8');
+await page.dispatchEvent('.handle-row [data-k="up"]', 'change');
+await resultHas('1 patch slid along the body');
+check(JSON.parse(await page.inputValue('#nat-handles'))[0].up === 8, 'the row did not set the slide');
+await page.check('.handle-row [data-k="keep"]');
+await resultHas('1 patch kept in its own shape');
+await page.screenshot({ path: join(out, 'natural-3b-held.png') });
+await page.click('.handle-row [data-k="remove"]');
+await page.waitForFunction(() => !document.querySelector('.handle-row') && !document.getElementById('cloth-result').textContent.includes('slid along') && !document.getElementById('wrap-garment').disabled, null, { timeout: 120000 });
+// a new handle, dragged by its dot: it sits where it was clicked until it is moved
+await page.click('#nat-grab');
+await page.mouse.click(cx, cy);
+await page.waitForSelector('.handle-row');
+await page.mouse.move(cx, cy);
+await page.mouse.down();
+await page.mouse.move(cx, cy - 20, { steps: 4 });
+await page.mouse.move(cx + 10, cy - 40, { steps: 4 });
+await page.mouse.up();
+await resultHas('1 patch slid along the body');
+const dragged = JSON.parse(await page.inputValue('#nat-handles'))[0];
+console.log('3d.', JSON.stringify(dragged));
+check(dragged.up > 2 && dragged.around !== 0, `the drag did not slide the handle: ${JSON.stringify(dragged)}`);
+await page.check('.handle-row [data-k="keep"]');
+await resultHas('1 patch kept in its own shape');
+await page.screenshot({ path: join(out, 'natural-3d-dragged.png') });
+
 // 4. split in two with magnets
 await page.selectOption('#nat-back', 'open');
 await page.evaluate(() => { document.getElementById('cloth-split').closest('details').open = true; });
@@ -134,6 +173,7 @@ await opened();
 const reopened = await page.evaluate(() => ({ fit: document.getElementById('cloth-fit').value, result: document.getElementById('cloth-result').textContent }));
 console.log('7.', JSON.stringify(reopened));
 check(reopened.fit === 'natural' && reopened.result.includes('opened'), 'the saved natural fit did not come back');
+check(await page.locator('.handle-row').count() === 1 && reopened.result.includes('slid along the body'), 'the saved handle did not come back');
 check(reopened.result.replace(/Done in [\d.]+ s/, '') === before.replace(/Done in [\d.]+ s/, ''), 'the reopened fit differs from the saved one');
 
 // 8. the same build as it would have been saved before the natural fit existed (no fit choice in its settings) opens with the wrap;

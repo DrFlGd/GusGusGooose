@@ -68,7 +68,12 @@ it drops on; its wall is eased outward only where the goose needs the
 room, by a few millimetres at most, and past that either opened so the
 back and tail come through (*back open*) or carried out over them (*cover
 the back and tail*). A long plain stretch (a shirt's torso) can be
-shortened without touching the collar, sleeves and hem. The older wrap,
+shortened without touching the collar, sleeves and hem. *Grab a part*
+puts a handle on the garment where you click: drag its dot to slide that
+part of the fabric up, down or round the body (the fabric near it follows
+and both edges stay where they are), and switch on *Keep its shape* for a
+part that should lie on the body as it was made (a hood's lip, a pocket)
+while the stretch goes into the fabric round it. The older wrap,
 which re-seats the whole model on the body and leans it to the neck, is
 still there as the other choice. Either way the loaded model is shown
 where it will land and can be turned, shifted, cropped (a height band and
@@ -130,8 +135,9 @@ position keeps its own placement, switch the mount layouts, prepare a PNG
 in the Prepare image dialog, puck a sword under and behind, fit a bow on
 the neck band, cut a hole; screenshots in `smoke-out/`); it needs
 Playwright with Chromium available. `npm run smoke:natural` does the same
-for the natural clothing fit (back open, back covered, split, a set size,
-the wrap, saved and opened again, and a build from before it).
+for the natural clothing fit (back open, back covered, grab handles,
+split, a set size, the wrap, saved and opened again, and a build from
+before it).
 
 On the Accessory tab, a hollow model (a hat open underneath) can be filled
 before the fit: the fill finds the cavity the walls enclose above the magnet
@@ -268,6 +274,8 @@ node src/cli.ts shirt --hem 46 --neck 108 --thickness 1.6 --clearance 0.4 --out 
 node src/cli.ts natural --garment hoodie.3mf --max-push 4 --out hoodie.natural.stl
 # set the size and where it sits, shorten a plain band of its height (from,to in mm up the model, to a fraction), split it in two
 node src/cli.ts natural --garment polo.3mf --bottom 40 --top 124 --plain 14,86,0.2 --max-push 4 --split sides
+# slide a part of the fabric: angle from the front (180 = the back), height on the goose, patch size, mm up, mm round, 1 to keep its shape
+node src/cli.ts natural --garment hoodie.3mf --handles "165,82,12,24,0,0" --out hoodie.natural.stl
 # the older wrap: stretch the garment over the body from hem to neck and hollow it
 node src/cli.ts wrap --garment sweater.stl --hem 46 --neck 108 --out sweater.fitted.stl
 # line it up first: turn it, shift its axis, keep a height band, crop its sides (left,right,front,back)
