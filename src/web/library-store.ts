@@ -28,6 +28,54 @@ export interface BuildMeta {
   colours?: { name: string; color: string }[];
   /** the files kept in its folder */
   files: string[];
+  /** earlier saves of this build, oldest first; each one's files are under history/<at>/ in its folder */
+  history?: BuildVersion[];
+  /** the build this one was saved from as a variant (Save as new, or Duplicate) */
+  origin?: { id: string; name: string };
+}
+
+/** An earlier save of a build: what it was then, and its files (state, part, paint, thumbnail; the source when it changed since). */
+export interface BuildVersion {
+  /** when it was saved (its `updated` then), which also names its folder */
+  at: number;
+  point: string;
+  fitted: boolean;
+  faces?: number;
+  colours?: { name: string; color: string }[];
+  /** file names as the build had them; each is kept as history/<at>/<name> */
+  files: string[];
+}
+
+/** How many earlier saves a build keeps; older ones are dropped as new ones come. */
+export const HISTORY_LIMIT = 20;
+/** Where a version's copy of a build file is kept, inside the build's folder. */
+export const historyPath = (at: number, name: string) => `history/${at}/${name}`;
+
+/**
+ * A build saved over: its present files become the newest version in its
+ * history. `read` gives the present files; the source is kept with the
+ * version only when the new save does not keep the same one. Returns the new
+ * history, the files to write for it, and the folders of versions dropped
+ * past the limit.
+ */
+export async function pushVersion(
+  prev: BuildMeta,
+  nextFiles: string[],
+  read: (name: string) => Promise<Uint8Array | null>,
+  limit = HISTORY_LIMIT,
+): Promise<{ history: BuildVersion[]; files: Record<string, Uint8Array>; dropped: string[] }> {
+  const files: Record<string, Uint8Array> = {};
+  const kept: string[] = [];
+  for (const f of prev.files) {
+    if (f.startsWith('source-') && nextFiles.includes(f)) continue; // shared with the build itself
+    const b = await read(f);
+    if (!b) continue;
+    files[historyPath(prev.updated, f)] = b;
+    kept.push(f);
+  }
+  const history = [...(prev.history ?? []), { at: prev.updated, point: prev.point, fitted: prev.fitted, faces: prev.faces, colours: prev.colours, files: kept }];
+  const dropped = history.splice(0, Math.max(0, history.length - limit)).map((v) => `history/${v.at}`);
+  return { history, files, dropped };
 }
 
 /** A holiday or a category that builds are filed under. */
@@ -80,6 +128,8 @@ export interface LibraryStore {
   /** writes the build's files, then its meta (so a listed build always has its files) */
   save(meta: BuildMeta, files: Record<string, Uint8Array>): Promise<void>;
   remove(id: string): Promise<void>;
+  /** removes one file or folder inside a build's folder ('history/123', 'source-old.stl') */
+  removePath(id: string, path: string): Promise<void>;
   collections(): Promise<Collection[]>;
   setCollections(list: Collection[]): Promise<void>;
 }
@@ -125,6 +175,7 @@ class DesktopStore implements LibraryStore {
     await this.write(`${meta.id}/meta.json`, jsonBytes(meta));
   }
   remove(id: string) { return this.invoke<void>('library_remove', { path: id }); }
+  async removePath(id: string, path: string) { await this.invoke<void>('library_remove', { path: `${id}/${path}` }).catch(() => {}); }
   async collections() {
     try {
       const r = await this.invoke<ArrayBuffer | number[]>('library_read', { path: 'collections.json' });
@@ -181,6 +232,13 @@ class BrowserStore implements LibraryStore {
     await this.tx(['meta', 'files'], 'readwrite', (t) => {
       t.objectStore('meta').delete(id);
       t.objectStore('files').delete(IDBKeyRange.bound(`${id}/`, `${id}/￿`));
+    });
+  }
+  async removePath(id: string, path: string) {
+    await this.tx(['files'], 'readwrite', (t) => {
+      const fs = t.objectStore('files');
+      fs.delete(`${id}/${path}`);
+      fs.delete(IDBKeyRange.bound(`${id}/${path}/`, `${id}/${path}/\uffff`));
     });
   }
   async collections() {
