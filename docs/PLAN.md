@@ -689,6 +689,46 @@ points are `mode: 'open'`, so they have no channel and stay open in the
 print; the accessory pockets follow each point's own seat, so a paw
 accessory gets an 8 mm pocket by default.
 
+## Masks, mustaches and beards on the bill (Jerred, 2026-12-01)
+
+Jerred dropped the other-goose importer (PR #8) for two kinds of face piece
+made from downloaded models, both held by the bill's magnet, which faces
+down from its underside:
+
+- **Masks** cover the face round the bill. Either the bill stays inside
+  ("covered", the mask's inside a chosen gap in front of the tip) or the
+  mask's front is cut out in the bill's outline ("through") and it slides
+  over the bill, its back a chosen distance in front of the face.
+- **Facial hair**: a mustache rests on top of the bill and a band round the
+  bill carries it down to the magnet; a beard hangs under the bill from it.
+
+**How it works** (`src/face.ts`). `billOf` reads the bill from the goose's
+orange faces within 30 mm of the beak magnet: its base is the middle of
+the seam with the white faces, the tip its farthest point (bill 17 mm long,
+pointing 16 degrees down). Masks and beards stand upright, facing level
+along the bill; a mustache lies on the bill's top, its top towards the
+head. A downloaded relief (front +Z, top +Y) goes on as it is; Prepare's
+side that meets the goose is the back (mask, beard) or underside
+(mustache). `faceMatrix` places the piece (a covered mask by rays along
+the bill through a 3 mm disc round the tip). `fitFace` adds the holder
+(a puck under the bill round the pocket, joined by a bar along the bill to
+the nearest of the piece, kept inside the piece's hull; for a mustache the
+band plus the puck), then carves the goose grown by the clearance and
+swept along the way the piece goes on (back along the bill for masks and
+mustaches, up the magnet axis for beards; 0.5 mm steps unioned by doubling),
+so nothing hooks; a "through" mask also loses the bill's outline straight
+out of its front. Then the usual pocket and checks (`finishFit`, shared
+with `fitAccessory`). Fits take 5 to 15 s.
+
+**App.** Three positions after the neck, for a character with a bill:
+`mask`, `mustache`, `beard`, each with its own placement; the face panel
+holds the bill choice, the gap and the holder. The rotation rings and the
+Prepare puck are off there (the holder replaces it). Pictures work too:
+their mount is turned off and the holder takes over.
+
+Tests: `test/face.test.ts` (stand-in shapes in `test/face-standins.ts`, only
+for the tests); `node scripts/face-smoke.ts` after `npx vite build`.
+
 ## Still needed from Jerred
 
 - [ ] The goose base STL with the magnet voids in it, the exact file sliced from. It gets bundled into the app at `goose/goose.stl`.

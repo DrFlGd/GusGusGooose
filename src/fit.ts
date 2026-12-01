@@ -283,7 +283,7 @@ export function surfaceUp(mesh: IndexedMesh, pt: { center: V3; axis: V3; diamete
 }
 
 /** Distance along a ray (unit `dir`) to a triangle, or null (Möller–Trumbore, both sides). */
-function rayTriangle(o: V3, dir: V3, P: Float32Array, i0: number, i1: number, i2: number): number | null {
+export function rayTriangle(o: V3, dir: V3, P: Float32Array, i0: number, i1: number, i2: number): number | null {
   const ax = P[i0 * 3], ay = P[i0 * 3 + 1], az = P[i0 * 3 + 2];
   const e1: V3 = [P[i1 * 3] - ax, P[i1 * 3 + 1] - ay, P[i1 * 3 + 2] - az], e2: V3 = [P[i2 * 3] - ax, P[i2 * 3 + 1] - ay, P[i2 * 3 + 2] - az];
   const pv = cross(dir, e2), det = dot(e1, pv);
@@ -321,7 +321,6 @@ export async function fitAccessory(
   profile: FitProfile,
   placement: Placement,
 ): Promise<FitResult> {
-  const { Manifold } = await manifold();
   const pt = profile.points[placement.point];
   if (!pt) throw new Error(`unknown magnet point "${placement.point}"; have ${Object.keys(profile.points).join(', ')}`);
   const warnings: string[] = [];
@@ -333,29 +332,50 @@ export async function fitAccessory(
   placed = placed.transform(standFrame(pt, placement.sink, placement.spin, placement.up) as any);
   const volumeBefore = placed.volume();
 
-  // 2. crop the goose to the accessory's neighbourhood, then grow it by the clearance
-  const bb = placed.boundingBox();
+  // 2. the goose round the accessory, grown by the clearance
+  const grown = await grownGooseNear(goose, profile, placed.boundingBox());
+
+  // 3. carve the goose out of the accessory
+  const fitted = placed.subtract(grown);
+
+  // 4. and 5. the magnet pocket, then the checks
+  return finishFit(fitted, volumeBefore, pt, profile, placement.pocket ?? {}, placement.sink + profile.clearance + 1, warnings);
+}
+
+/**
+ * The goose cropped to a box (padded), its own magnet voids and slots filled
+ * so an accessory is carved against the surface rather than growing plugs
+ * down into them, then grown by the clearance.
+ */
+export async function grownGooseNear(goose: ManifoldT, profile: FitProfile, bb: { min: ArrayLike<number>; max: ArrayLike<number> }): Promise<ManifoldT> {
+  const { Manifold } = await manifold();
   const pad = profile.clearance * 2 + 1;
   const size: V3 = [bb.max[0] - bb.min[0] + 2 * pad, bb.max[1] - bb.min[1] + 2 * pad, bb.max[2] - bb.min[2] + 2 * pad];
   const cropBox = Manifold.cube(size, false).translate(bb.min[0] - pad, bb.min[1] - pad, bb.min[2] - pad);
-  // the goose's own magnet voids and slots are filled first, so the accessory
-  // is carved against the surface rather than growing plugs down into them
   const fillers = [...Object.values(profile.points), ...(profile.slots ?? [])]
     .map((p) => pocketSolid(Manifold, p, p.diameter / 2 + 0.05, p.size?.map((s) => s + 0.1) as [number, number] | undefined, 0, p.depth + 0.05, 0));
   const nearby = Manifold.union([goose, ...fillers]).intersect(cropBox);
-  const grown = offsetApprox(Manifold, nearby, profile.clearance);
+  return offsetApprox(Manifold, nearby, profile.clearance);
+}
 
-  // 3. carve the goose out of the accessory
-  let fitted = placed.subtract(grown);
+/** The pocket's depth and radius at a point, from the accessory's pocket spec and the profile. */
+export function pocketSize(pt: MagnetVoid, profile: FitProfile, spec: PocketSpec): { depth: number; radius: number } {
+  return {
+    depth: (spec.thickness ?? profile.magnetThickness ?? pt.depth) + (spec.axialClearance ?? profile.pocketAxialClearance),
+    radius: (spec.diameter ?? pt.diameter) / 2 + (spec.radialClearance ?? profile.pocketRadialClearance),
+  };
+}
 
-  // 4. magnet pocket, mirroring the goose void, opening on the mating face
-  const spec = placement.pocket ?? {};
-  const depth = (spec.thickness ?? profile.magnetThickness ?? pt.depth) + (spec.axialClearance ?? profile.pocketAxialClearance);
-  const radius = (spec.diameter ?? pt.diameter) / 2 + (spec.radialClearance ?? profile.pocketRadialClearance);
-  // the pocket is measured from the accessory's mating face, which sits one
-  // clearance above the goose void mouth; it also reaches back through any
-  // material below that face so the opening is always clear
-  const reach = placement.sink + profile.clearance + 1;
+/**
+ * Cuts the magnet pocket into a carved accessory, mirroring the goose void and
+ * opening on the mating face (one clearance above the void mouth), reaching
+ * `reach` mm back through anything below that face so the opening is clear;
+ * then drops slivers and checks what is left.
+ */
+export async function finishFit(carved: ManifoldT, volumeBefore: number, pt: MagnetVoid, profile: FitProfile, spec: PocketSpec, reach: number, warnings: string[]): Promise<FitResult> {
+  const { Manifold } = await manifold();
+  let fitted = carved;
+  const { depth, radius } = pocketSize(pt, profile, spec);
   const boxSize = spec.diameter === undefined && pt.shape === 'box' && pt.size
     ? pt.size.map((s) => s + 2 * (spec.radialClearance ?? profile.pocketRadialClearance)) as [number, number]
     : undefined;
@@ -372,7 +392,7 @@ export async function fitAccessory(
     fitted = fitted.subtract(pocket);
   }
 
-  // 5. drop slivers (under 1 mm³, from the offset approximation), then check; a sealed pocket inside the accessory
+  // drop slivers (under 1 mm³, from the offset approximation), then check; a sealed pocket inside the accessory
   // (a filled hat crown) is a body of negative volume and stays
   const parts = fitted.decompose();
   const kept = parts.filter((p) => Math.abs(p.volume()) >= 1);
@@ -398,7 +418,7 @@ export async function fitAccessory(
  * above the point along the axis, reaches `reach` back below it and `depth`
  * forward from there, so it both clears the opening and cuts the pocket.
  */
-function pocketSolid(
+export function pocketSolid(
   Manifold: ManifoldToplevel['Manifold'],
   pt: MagnetVoid,
   radius: number,
@@ -469,7 +489,7 @@ export function frameFromAxes(origin: V3, x: V3, z: V3): number[] {
  * Good to within ~15% of `d` on smooth surfaces; to be replaced by an SDF
  * level set once the BVH is in (see docs/PLAN.md, risk "Clearance offset").
  */
-function offsetApprox(Manifold: ManifoldToplevel['Manifold'], body: ManifoldT, d: number): ManifoldT {
+export function offsetApprox(Manifold: ManifoldToplevel['Manifold'], body: ManifoldT, d: number): ManifoldT {
   if (d <= 0) return body;
   const dirs: V3[] = [];
   for (const s of [-1, 1]) dirs.push([s * d, 0, 0], [0, s * d, 0], [0, 0, s * d]);

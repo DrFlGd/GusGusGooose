@@ -7,7 +7,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import type { Manifold as ManifoldT } from 'manifold-3d';
 import { parseStl, serializeStl, type IndexedMesh } from '../stl.ts';
-import { DEFAULT_PROFILE, fitAccessory, frameAt, fromManifold, fromManifoldTagged, manifold, placementMatrix, spinToward, standFrame, surfaceUp, toManifold, toManifoldTagged, type FitProfile, type FitResult, type Placement } from '../fit.ts';
+import { DEFAULT_PROFILE, pocketSize, fitAccessory, frameAt, fromManifold, fromManifoldTagged, manifold, placementMatrix, spinToward, standFrame, surfaceUp, toManifold, toManifoldTagged, type FitProfile, type FitResult, type Placement } from '../fit.ts';
 import { loadModel } from '../load-model.ts';
 import { DEFAULT_PREPARE, holdsMagnet, prepareAccessory, type PrepareOptions, type Side } from '../prepare.ts';
 import { buildFlat, cssColor, DEFAULT_FLAT, svgDesign, type FlatDesign, type FlatOptions } from '../flat.ts';
@@ -20,6 +20,7 @@ import { canvasPng, LibraryView } from './library-view.ts';
 import { openSettings } from './settings-view.ts';
 import { decodePart, encodePart } from '../part-file.ts';
 import { PaintModel } from '../paint-model.ts';
+import { billOf, faceMatrix, fitFace, type Bill, type FaceKind, type FacePlacement } from '../face.ts';
 import { DEFAULT_NECK, fitOnNeck, makeNeckBand, SLOT_SKIN, type NeckBand, type NeckOptions } from '../neck.ts';
 import { contourGarment, wrapGarment, cavityProfile, wrapFrame, trimGarment, type Cavity, type GarmentOptions, type WrapOptions } from '../clothing.ts';
 import { naturalFit, naturalFrame, naturalGrab, type NaturalHandle, type NaturalOptions } from '../natural-fit.ts';
@@ -314,7 +315,8 @@ async function loadCharacter(id: string) {
   neckBand = null; neckKey = '';
   if (bandObject) bandObject.visible = false;
   resetSlots();
-  if (!profile.points[activePoint] && !(activePoint === 'neck' && c.clothing) && activePoint !== PREFITTED) activePoint = '';
+  billCache = null;
+  if (!profile.points[activePoint] && !(activePoint === 'neck' && c.clothing) && activePoint !== PREFITTED && !(isFace(activePoint) && bill())) activePoint = '';
   positions.clear();
   if (activePoint) restorePosition();
   renderPoints();
@@ -409,7 +411,7 @@ function renderGooseColours() {
 
 // ---------- magnet points ----------
 /** The point the accessory is placed on: a magnet void, or the front of the neck band. */
-const currentPoint = (): MagnetVoid | undefined => (activePoint === 'neck' ? neckBand?.point : activePoint === PREFITTED ? prefittedPoint() : profile.points[activePoint]);
+const currentPoint = (): MagnetVoid | undefined => (activePoint === 'neck' ? neckBand?.point : activePoint === PREFITTED ? prefittedPoint() : isFace(activePoint) ? profile.points.beak : profile.points[activePoint]);
 /** A finished part's place: on the plate beside the character, clear of it however the part is spun. */
 let characterBox: { mesh: IndexedMesh; box: { min: number[]; max: number[] } } | null = null;
 let besideCache: { key: string; point: MagnetVoid } | null = null;
@@ -428,6 +430,66 @@ function prefittedPoint(): MagnetVoid | undefined {
 }
 /** The frame a placement stands in; a prefitted part keeps the turn it came with at a spin of 0. */
 const pointFrame = (pt: MagnetVoid, sink: number, spin: number, up?: V3) => standFrame(pt, sink, activePoint === PREFITTED ? spin + PREFITTED_SPIN : spin, up);
+
+// ---------- face pieces: a mask, a mustache or a beard on the bill's magnet ----------
+const FACE_KINDS: FaceKind[] = ['mask', 'mustache', 'beard'];
+const FACE_WORDS: Record<FaceKind, string> = {
+  mask: 'over the bill, magnet underneath',
+  mustache: 'on top of the bill, a band round it to the magnet',
+  beard: 'hangs under the bill from its magnet',
+};
+const isFace = (name: string): name is FaceKind => (FACE_KINDS as string[]).includes(name);
+let billCache: { mesh: IndexedMesh; bill: Bill | null } | null = null;
+/** The character's bill, read from its colours round the beak magnet; null for a character without one. */
+function bill(): Bill | null {
+  const beak = profile?.points.beak;
+  if (!beak || !gooseMesh || !gooseFaceMaterial) return null;
+  if (billCache?.mesh !== gooseMesh) billCache = { mesh: gooseMesh, bill: billOf(gooseMesh, gooseFaceMaterial, beak) };
+  return billCache.bill;
+}
+/** How a face piece is placed, from the panel. */
+function facePlacement(): FacePlacement {
+  const pl = placement();
+  return {
+    kind: activePoint as FaceKind,
+    bill: $<HTMLSelectElement>('face-bill').value as FacePlacement['bill'],
+    gap: Number($<HTMLInputElement>('face-gap').value) || 0,
+    sink: pl.sink, spin: pl.spin, tilt: pl.tilt, offset: pl.offset,
+    holder: $<HTMLSelectElement>('face-holder').value as FacePlacement['holder'],
+    pocket: pl.pocket,
+  };
+}
+/** The radius of the magnet holder's pocket at the bill, from the pocket settings. */
+function faceHolderRadius(): number {
+  const pt = profile.points.beak;
+  return pt ? pocketSize(pt, profile, placement().pocket ?? {}).radius : 4;
+}
+/** Shows the face panel's controls for the piece at hand, and what they mean. */
+function updateFacePanel() {
+  const kind = isFace(activePoint) ? activePoint : null;
+  $('face-panel').classList.toggle('hidden', !kind);
+  $('sink-row').classList.toggle('hidden', kind === 'mask' || activePoint === PREFITTED); // a mask sits by its gap; a finished part is not sunk
+  $('rings-hint').classList.toggle('hidden', !!kind);
+  if (!kind) return;
+  const covered = $<HTMLSelectElement>('face-bill').value === 'covered';
+  $('face-bill-row').classList.toggle('hidden', kind !== 'mask');
+  $('face-gap-row').classList.toggle('hidden', kind !== 'mask');
+  $('face-gap-label').textContent = covered ? 'Gap in front of the tip' : 'Back in front of the face';
+  $('face-holder-label').textContent = kind === 'mustache' ? 'Band round the bill' : 'Magnet holder';
+  const holder = $<HTMLSelectElement>('face-holder');
+  holder.options[0].textContent = kind === 'mustache' ? 'yes, with the magnet under the bill' : 'when the piece cannot hold it';
+  holder.options[1].hidden = kind === 'mustache';
+  if (kind === 'mustache' && holder.value === 'always') holder.value = 'auto';
+  const facing = kind === 'mustache' ? '' : ` On the Prepare step, the side that meets the ${character.word} is its back: a model drawn facing you (front +Z, top +Y) goes on as it is, and one modelled standing (front −Y, top +Z) takes Back (+Y).`;
+  $('face-about').textContent = (kind === 'mask'
+    ? (covered
+      ? 'The mask goes over the whole bill, its inside the gap in front of the tip, and slides on along the bill. Its back is cut round the bill and the face so nothing hooks; a holder under the bill takes the magnet when the mask has no room there.'
+      : 'The front is cut out in the bill\'s shape so the mask slides over the bill and sits against the face; the gap moves it out from where the bill meets the face (negative presses it in). A holder under the bill takes the magnet.')
+    : kind === 'mustache'
+      ? 'The mustache rests on top of the bill and is carved to its shape; a band round the bill carries it down to the magnet underneath, and it slides on from the tip. Slide Y moves it along the bill (towards the head); sink presses it into the bill. On the Prepare step, the side that meets the goose is its underside; the model\'s top (+Y) points to the head.'
+      : 'The beard hangs under the bill and goes up onto its magnet from below, carved so nothing hooks round the bill. A thin beard hangs just in front of a holder for the magnet; a thick one takes it in its top. Sink pushes it up into the bill.') + facing;
+}
+for (const id of ['face-bill', 'face-gap', 'face-holder']) $<HTMLInputElement>(id).onchange = () => { updateFacePanel(); clearFitted(); updatePreview(); };
 function renderPoints() {
   markers.clear();
   const list = $('points');
@@ -459,12 +521,23 @@ function renderPoints() {
     markers.add(marker(p, name === activePoint));
   }
   if (character.clothing) { list.appendChild(neckLi); select.appendChild(neckOpt); }
+  if (bill()) for (const kind of FACE_KINDS) {
+    const li = document.createElement('li');
+    li.innerHTML = `<b>${kind}</b>${FACE_WORDS[kind]}`;
+    li.classList.toggle('active', activePoint === kind);
+    li.onclick = () => choosePoint(kind);
+    list.appendChild(li);
+    const opt = document.createElement('option');
+    opt.value = kind; opt.textContent = `${kind} (bill)`;
+    select.appendChild(opt);
+  }
   list.appendChild(preLi); select.appendChild(preOpt);
   if (!activePoint && Object.keys(profile.points).length) { activePoint = Object.keys(profile.points)[0]; restorePosition(); renderPoints(); return; }
   select.value = activePoint;
   $('neck-panel').classList.toggle('hidden', activePoint !== 'neck');
   $('pocket-details').classList.toggle('hidden', activePoint === 'neck' || activePoint === PREFITTED);
   $('prefitted-panel').classList.toggle('hidden', activePoint !== PREFITTED);
+  updateFacePanel();
   pointHint();
   ensureBand();
 }
@@ -489,7 +562,7 @@ function marker(p: MagnetVoid, active: boolean): THREE.Object3D {
 
 // ---------- accessory ----------
 // sensible widths for a model at each point, mm, shown as the placeholder
-const POINT_WIDTH: Record<string, number> = { head: 25, left_wing: 40, right_wing: 40, beak: 16, neck: 24, chest: 22, left_paw: 18, right_paw: 18 };
+const POINT_WIDTH: Record<string, number> = { head: 25, left_wing: 40, right_wing: 40, beak: 16, neck: 24, chest: 22, left_paw: 18, right_paw: 18, mask: 40, mustache: 34, beard: 30 };
 const IMAGE_FILE = /\.(png|jpe?g|gif|webp|bmp|svg)$/i;
 
 let loadSerial = 0;
@@ -608,7 +681,7 @@ async function applyPrepare() {
   const fillDepth = Number($<HTMLInputElement>('prep-fill').value);
   prep.fill = fillDepth > 0 ? fillDepth : undefined;
   // the puck: always, never, or when the model on its own has no room for the pocket at the magnet; under the model or behind it
-  const puckMode = activePoint === 'neck' ? 'never' : $<HTMLSelectElement>('prep-puck').value;
+  const puckMode = activePoint === 'neck' || isFace(activePoint) ? 'never' : $<HTMLSelectElement>('prep-puck').value;
   const magnet = magnetSize();
   const attach = $<HTMLSelectElement>('prep-puck-attach').value as 'under' | 'behind';
   const puck = { diameter: Number($<HTMLInputElement>('prep-puck-d').value) || magnet.diameter + 4, height: Number($<HTMLInputElement>('prep-puck-h').value) || magnet.puckHeight, at: puckAt, attach };
@@ -782,7 +855,7 @@ function flatOptions(): FlatOptions {
   const num = (id: string, d: number) => { const v = Number($<HTMLInputElement>(id).value); return v > 0 ? v : d; };
   const orientation = $<HTMLSelectElement>('flat-orientation').value as FlatOptions['mount']['orientation'];
   let kind = $<HTMLSelectElement>('flat-mount').value as FlatOptions['mount']['kind'];
-  if (activePoint === 'neck' || activePoint === PREFITTED) kind = 'none'; // the band holds it; a finished part has its own
+  if (activePoint === 'neck' || activePoint === PREFITTED || isFace(activePoint)) kind = 'none'; // the band holds it; a finished part has its own; a face piece has its holder
   const attach = orientation === 'flat' ? 'back' : ($<HTMLSelectElement>('flat-attach').value as 'back' | 'bottom');
   const magnet = magnetSize();
   return {
@@ -858,25 +931,29 @@ for (const id of ['flat-orientation', 'flat-attach']) {
 // ---------- the magnet mount and the placement, per position ----------
 // each position keeps its own placement and mount, so a picture standing on the head and one lying on a wing do not
 // share a spin or a puck; a new model starts every position afresh from its defaults
-const POSITION_FIELDS = ['stand', 'sink', 'spin', 'tilt-x', 'tilt-y', 'dx', 'dy', 'flat-mount', 'flat-orientation', 'flat-attach', 'flat-puck-d', 'flat-puck-h', 'prep-puck', 'prep-puck-attach', 'prep-puck-d', 'prep-puck-h'];
+const POSITION_FIELDS = ['face-bill', 'face-gap', 'face-holder', 'stand', 'sink', 'spin', 'tilt-x', 'tilt-y', 'dx', 'dy', 'flat-mount', 'flat-orientation', 'flat-attach', 'flat-puck-d', 'flat-puck-h', 'prep-puck', 'prep-puck-attach', 'prep-puck-d', 'prep-puck-h'];
 interface PositionState { values: Record<string, string>; flatMountAt?: [number, number]; puckAt?: [number, number] }
 const positions = new Map<string, PositionState>();
 /** A position's starting settings: pictures stand up on the head (puck behind, resting on it) and lie flat elsewhere; the neck band needs no magnet. */
 function positionDefaults(name: string): Record<string, string> {
   // a finished part stands as it came: nothing sunk, tilted or added for a magnet
   if (name === PREFITTED) return {
+    'face-bill': 'covered', 'face-gap': '2', 'face-holder': 'auto',
     stand: 'magnet', sink: '0', spin: '0', 'tilt-x': '0', 'tilt-y': '0', dx: '0', dy: '0',
     'flat-mount': 'none', 'flat-orientation': 'flat', 'flat-attach': 'back', 'flat-puck-d': '', 'flat-puck-h': '',
     'prep-puck': 'never', 'prep-puck-attach': 'under', 'prep-puck-d': '', 'prep-puck-h': '',
   };
+  const face = isFace(name);
   return {
-    stand: 'magnet', sink: name === 'neck' ? '0' : '2', spin: '0', 'tilt-x': '0', 'tilt-y': '0', dx: '0', dy: '0',
+    'face-bill': 'covered', 'face-gap': '2', 'face-holder': 'auto',
+    stand: 'magnet', sink: name === 'neck' || name === 'mask' ? '0' : name === 'mustache' ? '0.5' : face ? '1' : '2', spin: '0', 'tilt-x': '0', 'tilt-y': '0', dx: '0', dy: '0',
     'flat-mount': name === 'neck' ? 'none' : 'puck', 'flat-orientation': name === 'head' ? 'standing' : 'flat', 'flat-attach': 'back', 'flat-puck-d': '', 'flat-puck-h': '',
-    'prep-puck': name === 'neck' ? 'never' : 'auto', 'prep-puck-attach': 'under', 'prep-puck-d': '', 'prep-puck-h': '',
+    'prep-puck': name === 'neck' || face ? 'never' : 'auto', 'prep-puck-attach': 'under', 'prep-puck-d': '', 'prep-puck-h': '',
   };
 }
 /** The spin a layout starts with: something standing on top of the goose (the head) turns to face the beak. */
 function defaultSpin(): number {
+  if (isFace(activePoint)) return 0;
   const pt = currentPoint();
   if (!pt || pt.axis[2] <= 0.5) return 0;
   const standing = flatDesign ? $<HTMLSelectElement>('flat-orientation').value === 'standing' : !!rawModel && $<HTMLSelectElement>('prep-puck-attach').value === 'behind';
@@ -911,11 +988,12 @@ function choosePoint(name: string) {
 }
 /** Shows the mount choices that apply to what is loaded and where, and explains the one chosen. */
 function updateMountControls() {
-  const neck = activePoint === 'neck', pre = activePoint === PREFITTED;
-  $('mount-details').classList.toggle('hidden', neck || pre);
-  $('stand-row').classList.toggle('hidden', neck || pre);
+  const neck = activePoint === 'neck', pre = activePoint === PREFITTED, face = isFace(activePoint);
+  $('mount-details').classList.toggle('hidden', neck || pre || face);
+  $('stand-row').classList.toggle('hidden', neck || pre || face);
+  updateFacePanel();
   // a finished part only turns and slides on the plate: no sinking, tilting or fitting
-  for (const id of ['sink', 'tilt-x', 'tilt-y']) $(id).closest('.slider')!.classList.toggle('hidden', pre);
+  for (const id of ['tilt-x', 'tilt-y']) $(id).closest('.slider')!.classList.toggle('hidden', pre);
   $('fit').classList.toggle('hidden', pre);
   $('flat-mount-controls').classList.toggle('hidden', !flatDesign);
   $('puck-controls').classList.toggle('hidden', !rawModel);
@@ -1025,7 +1103,7 @@ $<HTMLInputElement>('decoration-file').onchange = async (e) => {
 let tiltCache: { mesh: IndexedMesh; at: WeakMap<object, { up: V3; tiltDeg: number } | null> } | null = null;
 /** How the surface round the current magnet leans (not for the neck band); read once per point and goose. */
 function surfaceTilt(): { up: V3; tiltDeg: number } | null {
-  const pt = activePoint === 'neck' || activePoint === PREFITTED ? undefined : currentPoint();
+  const pt = activePoint === 'neck' || activePoint === PREFITTED || isFace(activePoint) ? undefined : currentPoint();
   if (!pt || !gooseMesh) return null;
   if (tiltCache?.mesh !== gooseMesh) tiltCache = { mesh: gooseMesh, at: new WeakMap() };
   let r = tiltCache.at.get(pt);
@@ -1034,7 +1112,7 @@ function surfaceTilt(): { up: V3; tiltDeg: number } | null {
 }
 function updateStandInfo() {
   const info = $('stand-info');
-  if (activePoint === 'neck' || activePoint === PREFITTED) { info.textContent = ''; return; }
+  if (activePoint === 'neck' || activePoint === PREFITTED || isFace(activePoint)) { info.textContent = ''; return; }
   const s = surfaceTilt();
   const where = activePoint.replace('_', ' ');
   info.textContent = !s ? 'The surface round this magnet could not be read, so it stands square to the magnet.'
@@ -1117,6 +1195,18 @@ function updatePreview() {
   if (!pt) return;
   const pl = placement();
   updateStandInfo();
+  if (isFace(activePoint)) {
+    // a face piece's whole placement is one matrix, worked out on the bill; the mesh carries no slide of its own
+    const b = bill();
+    if (!b || !accessoryMesh) return;
+    const { matrix, note } = faceMatrix(b, pt, accessoryMesh, facePlacement(), faceHolderRadius());
+    new THREE.Matrix4().fromArray(matrix).decompose(accessoryPivot.position, accessoryPivot.quaternion, accessoryPivot.scale);
+    accessoryObject.position.set(0, 0, 0);
+    accessoryObject.visible = !fittedObject;
+    $('face-info').textContent = note;
+    gizmo.detach();
+    return;
+  }
   // pivot = stand frame (with the spin) · tilt about y · tilt about x, as fitAccessory applies them; the mesh carries the slide
   const frame = new THREE.Matrix4().fromArray(pointFrame(pt, pl.sink, pl.spin, pl.up));
   const tilt = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(THREE.MathUtils.degToRad(pl.tilt![0]), THREE.MathUtils.degToRad(pl.tilt![1]), 0, 'ZYX'));
@@ -1173,6 +1263,7 @@ gizmo.addEventListener('objectChange', () => {
 });
 /** Shows the rings on the accessory, or hides them. */
 function showGizmo(on: boolean) {
+  if (isFace(activePoint)) on = false; // a face piece turns with the spin and tilt sliders
   gizmo.showX = gizmo.showY = activePoint !== PREFITTED; // a finished part only spins on the plate
   if (on && accessoryObject && accessoryObject.visible) gizmo.attach(accessoryPivot);
   else gizmo.detach();
@@ -1288,6 +1379,13 @@ async function runFit(): Promise<boolean> {
       const pl = placement();
       frame = placementMatrix(prefittedPoint()!, { ...pl, spin: pl.spin + PREFITTED_SPIN, tilt: [0, 0], sink: 0, up: undefined });
       fitted = placeAsIs(accessoryManifold, frame);
+    } else if (isFace(activePoint)) {
+      const b = bill();
+      if (!b || !accessoryMesh) throw new Error(`the ${character.word} has no bill to fit a ${activePoint} to`);
+      const r = await fitFace(gooseManifold, accessoryManifold, accessoryMesh, profile, b, facePlacement());
+      fitted = r;
+      frame = r.matrix;
+      $('face-info').textContent = r.holder;
     } else {
       const pl = placement();
       fitted = await fitAccessory(gooseManifold, accessoryManifold, profile, pl);
@@ -2674,7 +2772,7 @@ function savedState(): SavedState {
 function applySaved(st: SavedState) {
   positions.clear();
   for (const [k, v] of st.positions) positions.set(k, v);
-  if (st.activePoint === 'neck' || st.activePoint === PREFITTED || profile.points[st.activePoint]) activePoint = st.activePoint;
+  if (st.activePoint === 'neck' || st.activePoint === PREFITTED || profile.points[st.activePoint] || (isFace(st.activePoint) && bill())) activePoint = st.activePoint;
   // a build saved before the natural fit existed was wrapped: it opens as it was made
   if (!('cloth-fit' in st.inputs)) { $<HTMLSelectElement>('cloth-fit').value = 'wrap'; legacyWrap = true; }
   writeInputs(st.inputs);
