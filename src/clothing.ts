@@ -770,7 +770,7 @@ export function smoothMesh(mesh: IndexedMesh, passes: number): IndexedMesh {
  * per angle; angle i is measured in the turned frame (ray direction i - turn).
  * Angles no edge crosses keep rmin = Infinity and rmax = 0.
  */
-function radialExtents(polys: [number, number][][], cx: number, cy: number, N: number, turn: number, rmin: Float32Array, rmax: Float32Array) {
+export function radialExtents(polys: [number, number][][], cx: number, cy: number, N: number, turn: number, rmin: Float32Array, rmax: Float32Array) {
   const twoPi = Math.PI * 2;
   for (const poly of polys) {
     for (let e = 0; e < poly.length; e++) {
