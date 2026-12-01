@@ -315,3 +315,8 @@ button.danger:hover:not(:disabled) { border-color: var(--err); }
 .handle-row { margin: 10px 0 0; padding: 2px 10px 10px; border: 1px solid var(--line); border-radius: var(--radius); }
 .handle-row.active { border-color: var(--accent); }
 .handle-row label.check { margin-top: 8px; font-size: 13px; }
+.handle-row .handle-pending { margin: 6px 0 0; color: var(--accent); }
+.handle-row .handle-pending:empty { display: none; }
+.handle-tip { position: fixed; z-index: 60; pointer-events: none; padding: 3px 8px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--panel); color: var(--text); font-size: 12px; white-space: nowrap; box-shadow: var(--shadow); }
+.handle-tip.hidden { display: none; }
+#nat-apply { margin-left: 6px; }

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { manifold } from '../src/fit.ts';
 import { naturalFit, naturalGrab } from '../src/natural-fit.ts';
+import { floorHeight, trimGarment } from '../src/clothing.ts';
 
 // the stand-in goose of clothing.test.ts: a fat body, a thin neck at its front (-y), a head with a beak
 async function bird() {
@@ -97,6 +98,43 @@ test('a pulled patch slides along the body, the fabric round it follows, and the
   assert.ok(Math.abs(grabbed.angle - 90) < 1 && Math.abs(grabbed.z - 54) < 0.5, `grabbed ${JSON.stringify(grabbed)}`);
   const plain = naturalGrab(g, goose, { size: 1, bottom: 30, floor: 0 }, [0, 10, 50]);
   assert.ok(Math.abs(plain.angle - 180) < 1 && plain.z === 50, `grabbed ${JSON.stringify(plain)}`);
+});
+
+test('each handle goes where it was sent whatever the others do, and one that is not slid holds its part', async () => {
+  const goose = await bird(), g = await tube();
+  const opts = { size: 1, bottom: 30, floor: 0 };
+  // where a mark is on the fabric: degrees round the axis (through the neck, at y = -20) from the front, and its height
+  const where = (m: [number, number, number] | null | undefined) => [((Math.atan2(m![1] + 20, m![0]) * 180) / Math.PI + 90 + 360) % 360, m![2]];
+  // two handles 30 degrees apart on the back (14 mm of fabric): each is well inside the ring of the other's pull
+  const a = { angle: 150, z: 50, size: 6, up: 6 }, b = { angle: 180, z: 50, size: 6, up: -4, around: 4 };
+  const alone = await naturalFit(g, goose, { ...opts, handles: [a] });
+  const both = await naturalFit(g, goose, { ...opts, handles: [a, b] });
+  assert.equal(both.solid.status(), 'NoError');
+  assert.equal(both.solid.decompose().length, 1);
+  const [wa, wb] = both.handles!.map(where);
+  assert.ok(Math.abs(wa[0] - 150) < 0.5 && Math.abs(wa[1] - 56) < 0.2, `the first handle is at ${wa}`);
+  // 4 mm round a wall of 26 mm radius is 8.8 degrees
+  assert.ok(Math.abs(wb[0] - 188.8) < 0.5 && Math.abs(wb[1] - 46) < 0.2, `the second handle is at ${wb}`);
+  // the first handle is where it was before the second was added
+  const was = where(alone.handles![0]);
+  assert.ok(Math.abs(was[0] - wa[0]) < 0.5 && Math.abs(was[1] - wa[1]) < 0.2, `the first handle went from ${was} to ${wa}`);
+
+  // the first pull alone takes the fabric at the second handle's place along with it
+  const dragged = naturalGrab(g, goose, { ...opts, handles: [a] }, [26 * Math.cos(Math.PI / 2), -20 + 26, 51.5], true);
+  assert.ok(Math.abs(dragged.angle - 180) < 2 && dragged.up > 1, `the fabric there: ${JSON.stringify(dragged)}`);
+  // a handle put on it without a slide holds it where it was
+  const pinned = await naturalFit(g, goose, { ...opts, handles: [a, { angle: 180, z: 50, size: 6 }] });
+  const [pa, pb] = pinned.handles!.map(where);
+  assert.ok(Math.abs(pa[1] - 56) < 0.2 && Math.abs(pb[0] - 180) < 0.5 && Math.abs(pb[1] - 50) < 0.2, `pulled to ${pa}, held at ${pb}`);
+  assert.ok(pinned.notes.some((n) => /1 patch slid along the body, 1 held where it was/.test(n)), pinned.notes.join('; '));
+  // a handle that takes hold of fabric the others have slid starts with that slide, so it stays where it is
+  const held = await naturalFit(g, goose, { ...opts, handles: [a, { angle: dragged.angle, z: dragged.z, size: 6, up: dragged.up, around: dragged.around }] });
+  const hb = where(held.handles![1]);
+  assert.ok(Math.abs(hb[1] - 51.5) < 0.3 && Math.abs(hb[0] - 180) < 1, `it is at ${hb}`);
+
+  // two handles on one spot sent different ways have no answer: both still pull, as they did
+  const clash = await naturalFit(g, goose, { ...opts, handles: [a, { ...a, up: -3 }] });
+  assert.equal(clash.solid.status(), 'NoError');
 });
 
 test('a held patch keeps its own size where the wall round it is drawn out, and the goose still fits under it', async () => {
@@ -201,4 +239,23 @@ test('form fit follows the body under its widest part, clear of it, and splits i
   assert.equal(halves.parts?.length, 2);
   for (const h of halves.parts!) assert.ok(h.intersect(goose).volume() < 2);
   assert.ok(!halves.notes.some((n) => /cannot slide on/.test(n)));
+});
+
+test('a closed bottom is cut off whole, whatever its thickness, so form fit leaves no bridge under the body', async () => {
+  const { Manifold } = await manifold();
+  const goose = await bird(), g = await tube();
+  const pot = (t: number) => Manifold.union([g, Manifold.cylinder(t, 24, 24, 96, false)]);
+  // how much of its hull the lowest section fills: a ring fills little, a floor (even a film of one) nearly all
+  const fill = (solid: Awaited<ReturnType<typeof tube>>) => { const cs = solid.slice(solid.boundingBox().min[2] + 0.02); return cs.area() / cs.hull().area(); };
+  for (const t of [0.3, 0.8, 1, 1.25, 1.3, 2, 2.4]) {
+    assert.ok(Math.abs(floorHeight(pot(t)) - t) < 0.02, `a ${t} mm floor is found as ${floorHeight(pot(t))}`);
+    const cut = trimGarment(pot(t), {}).garment;
+    assert.ok(fill(cut) < 0.4, `a ${t} mm floor leaves the bottom ${(100 * fill(cut)).toFixed(0)}% closed`);
+    assert.ok(Math.abs(cut.boundingBox().min[2] - t) < 0.15, `cut at ${cut.boundingBox().min[2]}`);
+  }
+  assert.equal(floorHeight(g), 0);
+  // form fit carves only the body's own outline at each height: a film of floor would stay as a bridge across the bottom
+  const r = await naturalFit(pot(1.25), goose, { size: 1, bottom: 30, formFit: true, split: 'sides' });
+  assert.ok(r.notes.some((n) => /removed a 1\.[23] mm closed bottom/.test(n)), r.notes.join('; '));
+  assert.ok(fill(r.solid) < 0.4, `the fitted bottom is ${(100 * fill(r.solid)).toFixed(0)}% closed`);
 });

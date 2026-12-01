@@ -124,3 +124,102 @@ test('a split form-fit shirt comes as two halves with magnet pockets', async () 
   assert.ok(mean(snug.inner.r[0]) < mean(loose.inner.r[0]) - 2, `hem ring: form fit ${mean(snug.inner.r[0])} vs drop-on ${mean(loose.inner.r[0])}`);
   assert.ok(g.solid.intersect(goose).volume() < 2, 'form fit overlaps the body');
 });
+
+test('a split garment is two bodies, and its mesh divides at the cut into the halves, each an object of its own in the 3MF', async () => {
+  const goose = await bird();
+  const { toManifold } = await import('../src/fit.ts');
+  const { naturalFit } = await import('../src/natural-fit.ts');
+  const { write3mfParts } = await import('../src/threemf-write.ts');
+  const { parse3mf } = await import('../src/threemf-parse.ts');
+  const { halvesOfMesh } = await import('../src/clothing.ts');
+  const { Manifold } = await manifold();
+  const tube = Manifold.cylinder(40, 26, 26, 96, false).subtract(Manifold.cylinder(42, 22, 22, 96, false).translate(0, 0, -1));
+  const made = [
+    ['shirt, sides', await contourGarment(goose, { hem: 25, neck: 65, thickness: 1.5, clearance: 0.4, split: 'sides' })],
+    ['shirt, front and back', await contourGarment(goose, { hem: 25, neck: 65, thickness: 1.5, clearance: 0.4, split: 'front-back' })],
+    ['natural, sides', await naturalFit(tube, goose, { size: 1, bottom: 30, floor: 0, split: 'sides' })],
+    ['natural, front and back', await naturalFit(tube, goose, { size: 1, bottom: 30, floor: 0, split: 'front-back' })],
+    ['natural, front and back, back open', await naturalFit(tube, goose, { size: 1, bottom: 30, floor: 0, split: 'front-back', maxPush: 3 })],
+    ['natural, the cut moved, turned and leaned', await naturalFit(tube, goose, { size: 1, bottom: 30, floor: 0, split: 'front-back', splitMove: 5, splitTurn: 20, splitLean: 15 })],
+    ['shirt, the cut leaned', await contourGarment(goose, { hem: 25, neck: 65, thickness: 1.5, clearance: 0.4, split: 'sides', splitLean: -12, splitMove: -3 })],
+  ] as const;
+  for (const [what, g] of made) {
+    assert.equal(g.parts?.length, 2, what);
+    assert.ok(g.splitPlane, `${what}: no cut plane`);
+    // the mesh is not the uncut solid with the pockets shut inside it: it holds the halves as bodies of their own,
+    // and stays that way when it is made a solid again (as the Paint tab's Refine does)
+    const bodies = g.parts!.reduce((n, p) => n + p.decompose().length, 0);
+    const again = await toManifold(g.mesh);
+    assert.equal(again.decompose().length, bodies, `${what}: the mesh is not the halves side by side`);
+    assert.ok(Math.abs(again.volume() - g.solid.volume()) < 0.01 * g.solid.volume(), `${what}: ${again.volume()} mm³ against ${g.solid.volume()}`);
+    // the mesh (what is painted and exported) divides into the same two halves, each a closed solid
+    const paint = Uint8Array.from({ length: g.mesh.triangles.length / 3 }, (_, t) => t % 3);
+    const halves = halvesOfMesh(g.mesh, g.splitPlane!, paint, Array.from(paint, (m) => `c${m}`));
+    assert.equal(halves.length, 2);
+    for (let h = 0; h < 2; h++) {
+      const solid = await toManifold(halves[h].mesh);
+      assert.equal(solid.status(), 'NoError', `${what}: half ${h} is not a closed solid`);
+      assert.ok(Math.abs(solid.volume() - g.parts![h].volume()) < 0.01 * g.parts![h].volume(), `${what}: half ${h} is ${solid.volume()} mm³ against ${g.parts![h].volume()}`);
+      assert.equal(halves[h].faceMaterial!.length, halves[h].mesh.triangles.length / 3);
+      assert.ok(halves[h].perFace!.every((c, t) => c === `c${halves[h].faceMaterial![t]}`), `${what}: the paint did not stay with its faces`);
+    }
+    assert.equal(halves[0].mesh.triangles.length + halves[1].mesh.triangles.length, g.mesh.triangles.length);
+    // in the 3MF: two objects, each in the build on its own
+    const bytes = write3mfParts(halves.map((h, i) => ({ name: `half ${'AB'[i]}`, material: 0, mesh: h.mesh, faceMaterial: h.faceMaterial })), [{ name: 'a', color: '#ff0000' }, { name: 'b', color: '#00ff00' }, { name: 'c', color: '#0000ff' }], 'garment', true);
+    const back = await parse3mf(bytes);
+    assert.equal(back.length, 2, `${what}: ${back.length} objects in the 3MF`);
+    assert.deepEqual(back.map((p) => p.mesh.triangles.length), halves.map((h) => h.mesh.triangles.length));
+  }
+});
+
+test('the cut of a split garment can be moved, turned and leaned', async () => {
+  const { naturalFit } = await import('../src/natural-fit.ts');
+  const { splitCut } = await import('../src/clothing.ts');
+  const { Manifold } = await manifold();
+  const goose = await bird();
+  const near = (a: number[], b: number[], what: string) => assert.ok(a.every((v, i) => Math.abs(v - b[i]) < 1e-9), `${what}: ${a} against ${b}`);
+  // a garment about an upright axis at (0, -20), the goose facing -y, from 30 to 70 mm
+  const cav = { centre: [0, -20] as [number, number], front: -Math.PI / 2, shear: { sx: 0, sy: 0, z0: 30 } };
+  const o = { split: 'front-back' as const, hem: 30, neck: 70 };
+  // plain: through the axis, its normal toward the front (half 0 is the front half)
+  const plain = splitCut(cav, o);
+  near(plain.normal, [0, -1, 0], 'plain normal');
+  near([plain.offset, ...plain.pivot], [20, 0, -20, 50], 'plain place');
+  // moved 5 mm: toward the back (+y), the same way up
+  const moved = splitCut(cav, { ...o, splitMove: 5 });
+  near(moved.normal, [0, -1, 0], 'moved normal');
+  near([moved.offset, ...moved.pivot], [15, 0, -15, 50], 'moved place');
+  // leaned 15 degrees: its top toward the back, about the axis at mid height
+  const leaned = splitCut(cav, { ...o, splitLean: 15 });
+  const c = Math.cos(Math.PI / 12), sn = Math.sin(Math.PI / 12);
+  near(leaned.normal, [0, -c, sn], 'leaned normal');
+  near(leaned.up, [0, sn, c], 'leaned up');
+  assert.ok(Math.abs(leaned.normal[1] * -20 + leaned.normal[2] * 50 - leaned.offset) < 1e-9, 'the leaned cut left the axis at mid height');
+  // turned a quarter: front and back halves become left and right ones (the normal toward the goose's right, as 'sides' has it)
+  near(splitCut(cav, { ...o, splitTurn: -90 }).normal, splitCut(cav, { ...o, split: 'sides' }).normal, 'turned normal');
+  near(splitCut(cav, { ...o, split: 'sides' }).normal, [-1, 0, 0], 'sides normal');
+  // 'sides' moves toward the goose's left (+x) and leans its top that way
+  near([splitCut(cav, { ...o, split: 'sides', splitMove: 4 }).pivot[0], splitCut(cav, { ...o, split: 'sides', splitLean: 10 }).up[0]], [4, Math.sin(Math.PI / 18)], 'sides moved and leaned');
+
+  // on a garment: each half lies wholly on its own side of the cut, with its magnet pockets, wherever the cut is put
+  const tube = Manifold.cylinder(40, 26, 26, 96, false).subtract(Manifold.cylinder(42, 22, 22, 96, false).translate(0, 0, -1));
+  const fit = (extra: object) => naturalFit(tube, goose, { size: 1, bottom: 30, floor: 0, split: 'front-back', ...extra });
+  const straight = await fit({});
+  for (const extra of [{ splitMove: 6 }, { splitLean: 20 }, { splitTurn: 30, splitMove: -4, splitLean: -10 }]) {
+    const r = await fit(extra), what = JSON.stringify(extra);
+    assert.equal(r.parts?.length, 2, what);
+    assert.ok(r.notes.some((n) => /split into 2 halves with 6 magnet pockets/.test(n)), `${what}: ${r.notes.join('; ')}`);
+    const { normal, offset } = r.splitPlane!;
+    r.parts!.forEach((part, h) => {
+      assert.equal(part.status(), 'NoError');
+      const P = part.getMesh().vertProperties, np = part.getMesh().numProp;
+      let worst = Infinity;
+      for (let i = 0; i < P.length; i += np) worst = Math.min(worst, (h ? -1 : 1) * (normal[0] * P[i] + normal[1] * P[i + 1] + normal[2] * P[i + 2] - offset));
+      assert.ok(worst > -1e-3, `${what}: half ${h} crosses the cut by ${-worst} mm`);
+    });
+    assert.ok(Math.abs(r.parts![0].volume() + r.parts![1].volume() - r.solid.volume()) < 0.01 * r.solid.volume(), what);
+    // the pockets are in the seams: each half has lost what the magnets take, on its cut face
+    if ('splitMove' in extra && extra.splitMove === 6 && !('splitTurn' in extra)) assert.ok(r.parts![0].volume() > straight.parts![0].volume() * 1.05, `moved toward the back, the front half is ${r.parts![0].volume()} against ${straight.parts![0].volume()}`);
+  }
+  assert.ok(Math.abs((await fit({ splitLean: 20 })).splitPlane!.normal[2] - Math.sin(Math.PI / 9)) < 1e-6);
+});

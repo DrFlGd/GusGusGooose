@@ -106,6 +106,14 @@ export interface GarmentOptions {
   /** disc magnets in the seams: diameter and thickness, mm (the pocket has 0.3 and 0.2 mm of play) */
   splitMagnetDiameter?: number;
   splitMagnetThickness?: number;
+  /**
+   * Where the cut goes, from its place through the garment's axis (see `splitCut`): moved across itself, mm (toward the
+   * back for front and back halves, toward the goose's left for left and right halves); turned about the upright,
+   * degrees counter-clockwise seen from above; leaned, degrees (its top toward the back, or toward the left)
+   */
+  splitMove?: number;
+  splitTurn?: number;
+  splitLean?: number;
 }
 
 export const DEFAULT_GARMENT: GarmentOptions = {
@@ -332,8 +340,10 @@ export interface GarmentResult {
   centre: [number, number];
   /** the inner (drop-on) profile, for the preview and for wrapping */
   inner: BodyProfile;
-  /** the halves when the garment is split, with their magnet pockets; `solid` and `mesh` are both halves together */
+  /** the halves when the garment is split, with their magnet pockets; `solid` is the garment uncut, `mesh` the two halves as bodies of their own */
   parts?: ManifoldT[];
+  /** the cut between the halves (see `halvesOfMesh`) */
+  splitPlane?: SplitPlane;
   warnings: string[];
 }
 
@@ -516,24 +526,49 @@ async function orient(m: IndexedMesh): Promise<ManifoldT> {
  * Where the wall is thinner than the magnet needs, a round pad is added on
  * the outside of the seam first.
  */
-async function splitGarmentWork(solid: ManifoldT, cav: Pick<Cavity, 'centre' | 'front' | 'shear'>, o: GarmentOptions, warnings: string[]): Promise<{ solid: ManifoldT; parts: ManifoldT[] }> {
+/** A cut plane as it is placed: `normal · p = offset`, with the point it turns and leans about and its two directions. */
+export interface SplitCut extends SplitPlane { pivot: [number, number, number]; across: [number, number, number]; up: [number, number, number] }
+
+/**
+ * Where a garment is cut in two. Left as it is, the cut holds the garment's axis and runs front to back ('sides':
+ * left and right halves) or side to side ('front-back'). `splitTurn` turns it about the upright and `splitLean`
+ * leans it, both about the axis at mid height, and `splitMove` then slides it across itself, for a garment that
+ * does not sit straight up and down or whose halves would not come off where the plain cut goes.
+ */
+export function splitCut(cav: Pick<Cavity, 'centre' | 'front' | 'shear'>, o: Pick<GarmentOptions, 'split' | 'hem' | 'neck' | 'splitMove' | 'splitTurn' | 'splitLean'>): SplitCut {
+  const unit = (v: number[]) => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l] as [number, number, number]; };
+  const cross = (a: number[], b: number[]) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const rad = (deg: number | undefined, most: number) => (Math.min(most, Math.max(-most, Number.isFinite(deg) ? deg! : 0)) * Math.PI) / 180;
+  const axis = unit([cav.shear.sx, cav.shear.sy, 1]);
+  const zMid = (o.hem + o.neck) / 2;
+  const pivot: [number, number, number] = [cav.centre[0] + cav.shear.sx * (zMid - cav.shear.z0), cav.centre[1] + cav.shear.sy * (zMid - cav.shear.z0), zMid];
+  // the direction the cut runs across the garment: toward the front, or toward the goose's left; turned about the upright
+  const base = cav.front + (o.split === 'sides' ? 0 : Math.PI / 2) + rad(o.splitTurn, 180);
+  const across: [number, number, number] = [Math.cos(base), Math.sin(base), 0];
+  // plain, the cut holds the axis: its normal faces the goose's right ('sides') or its front; leaning tips its top the other way
+  const plain = unit(cross(across, axis)), lean = rad(o.splitLean, 60);
+  const up = unit([0, 1, 2].map((a) => Math.cos(lean) * axis[a] - Math.sin(lean) * plain[a]));
+  const normal = unit(cross(across, up));
+  const move = Number.isFinite(o.splitMove) ? o.splitMove! : 0;
+  return { normal, offset: normal[0] * pivot[0] + normal[1] * pivot[1] + normal[2] * pivot[2] - move, pivot: [pivot[0] - move * normal[0], pivot[1] - move * normal[1], pivot[2] - move * normal[2]], across, up };
+}
+
+async function splitGarmentWork(solid: ManifoldT, cav: Pick<Cavity, 'centre' | 'front' | 'shear'>, o: GarmentOptions, warnings: string[]): Promise<{ solid: ManifoldT; parts: ManifoldT[]; plane?: SplitPlane }> {
   const { Manifold, CrossSection } = await manifold();
-  const axis = [cav.shear.sx, cav.shear.sy, 1];
-  const along = o.split === 'sides' ? [Math.cos(cav.front), Math.sin(cav.front), 0] : [-Math.sin(cav.front), Math.cos(cav.front), 0];
-  // plane normal = along x axis, normalised
-  let n = [along[1] * axis[2] - along[2] * axis[1], along[2] * axis[0] - along[0] * axis[2], along[0] * axis[1] - along[1] * axis[0]];
-  const nl = Math.hypot(n[0], n[1], n[2]);
-  n = n.map((v) => v / nl);
+  const cut = splitCut(cav, o);
+  const n: number[] = cut.normal, d = cut.offset;
   const p0 = [cav.centre[0], cav.centre[1], cav.shear.z0];
-  const d = n[0] * p0[0] + n[1] * p0[1] + n[2] * p0[2];
   const D = o.splitMagnetDiameter ?? 3, T = o.splitMagnetThickness ?? 1, M = Math.max(0, Math.round(o.splitMagnets ?? 3));
   const need = D + 1.2; // wall needed to hold a pocket with 0.6 mm either side
   type Site = { x: number; y: number; z: number; out: [number, number]; thick: number; side: number };
-  const t = [-n[1], n[0]]; // horizontal direction in the plane
+  const nh = Math.hypot(n[0], n[1]), t = [-n[1] / nh, n[0] / nh]; // horizontal direction in the plane
   // every wall crossing of the plane, at heights 1.5 mm apart: a seam is one side's run of crossings
   const crossings: Site[] = [];
   for (let z = o.hem + 1; z <= o.neck - 1; z += 1.5) {
-    const px = p0[0] + cav.shear.sx * (z - cav.shear.z0), py = p0[1] + cav.shear.sy * (z - cav.shear.z0);
+    // the cut's line at this height, about the point of it nearest the garment's axis
+    const ax = p0[0] + cav.shear.sx * (z - cav.shear.z0), ay = p0[1] + cav.shear.sy * (z - cav.shear.z0);
+    const off = (d - n[2] * z - n[0] * ax - n[1] * ay) / (nh * nh);
+    const px = ax + off * n[0], py = ay + off * n[1];
     const strip = CrossSection.square([400, 0.4], true).rotate((Math.atan2(t[1], t[0]) * 180) / Math.PI).translate([px, py]);
     for (const poly of solid.slice(z).intersect(strip).toPolygons() as [number, number][][]) {
       const c = polygonCentroid(poly);
@@ -581,7 +616,72 @@ async function splitGarmentWork(solid: ManifoldT, cav: Pick<Cavity, 'centre' | '
   solid = solid.subtract(Manifold.union(pockets));
   const parts = [solid.trimByPlane(n as [number, number, number], d), solid.trimByPlane(n.map((v) => -v) as [number, number, number], -d)].filter((m) => m.volume() > 1);
   warnings.push(`split into ${parts.length} halves with ${sites.length} magnet pockets for ${D} x ${T} mm discs${padded ? ` (${padded} on pads where the wall is under ${need.toFixed(1)} mm)` : ''}`);
-  return { solid, parts };
+  if (parts.length !== 2) return { solid, parts };
+  return { solid, parts, plane: { normal: n as [number, number, number], offset: d } };
+}
+
+/**
+ * The mesh of a split garment: the two halves side by side as bodies of their
+ * own, not the uncut solid with the pockets shut inside it. What is shown,
+ * painted and exported is then already cut, and the cut plane says which half
+ * a face belongs to (`halvesOfMesh`). (The engine cannot hold this as one
+ * solid: halves that touch are joined again.)
+ */
+export function meshOfHalves(parts: ManifoldT[], tags?: { firstID: number; count: number; fallback?: number }): { mesh: IndexedMesh; faceMaterial?: Uint8Array } {
+  const each = parts.map((p) => (tags ? fromManifoldTagged(p, tags.firstID, tags.count, tags.fallback ?? 0) : { mesh: fromManifold(p), faceMaterial: undefined as Uint8Array | undefined }));
+  const nV = each.reduce((n, e) => n + e.mesh.positions.length, 0), nT = each.reduce((n, e) => n + e.mesh.triangles.length, 0);
+  const positions = new Float32Array(nV), triangles = new Uint32Array(nT), faceMaterial = tags ? new Uint8Array(nT / 3) : undefined;
+  let v = 0, t = 0;
+  for (const e of each) {
+    positions.set(e.mesh.positions, v);
+    for (let i = 0; i < e.mesh.triangles.length; i++) triangles[t + i] = e.mesh.triangles[i] + v / 3;
+    if (faceMaterial && e.faceMaterial) faceMaterial.set(e.faceMaterial, t / 3);
+    v += e.mesh.positions.length; t += e.mesh.triangles.length;
+  }
+  return { mesh: { positions, triangles }, faceMaterial };
+}
+
+/** The cut of a split garment: half 0 is where normal · p > offset. */
+export interface SplitPlane { normal: [number, number, number]; offset: number }
+
+/**
+ * The two halves of a split garment's mesh (the halves together, as the
+ * `mesh` of a split result is), each with its own vertices, and with the
+ * per-face materials and paint codes that go with its faces. The halves
+ * touch at the cut but share no vertex, so each body of the mesh is found by
+ * what is joined to what, and then goes to the side of the cut it lies on.
+ */
+export function halvesOfMesh<C>(mesh: IndexedMesh, plane: SplitPlane, faceMaterial?: Uint8Array, perFace?: C[]): { mesh: IndexedMesh; faceMaterial?: Uint8Array; perFace?: C[] }[] {
+  const P = mesh.positions, T = mesh.triangles, nT = T.length / 3, nV = P.length / 3;
+  const [nx, ny, nz] = plane.normal;
+  // bodies: vertices joined by a triangle are in the same one
+  const root = new Int32Array(nV).map((_, i) => i);
+  const find = (v: number) => { while (root[v] !== v) { root[v] = root[root[v]]; v = root[v]; } return v; };
+  for (let t = 0; t < nT; t++) {
+    const a = find(T[t * 3]), b = find(T[t * 3 + 1]), c = find(T[t * 3 + 2]);
+    if (b !== a) root[b] = a;
+    if (c !== a) root[find(c)] = a;
+  }
+  // which side each body is on: the sum of its vertices' distances from the cut
+  const lean = new Float64Array(nV);
+  for (let v = 0; v < nV; v++) lean[find(v)] += nx * P[v * 3] + ny * P[v * 3 + 1] + nz * P[v * 3 + 2] - plane.offset;
+  const half = new Uint8Array(nT);
+  for (let t = 0; t < nT; t++) half[t] = lean[find(T[t * 3])] > 0 ? 0 : 1;
+  return [0, 1].map((h) => {
+    const map = new Int32Array(P.length / 3).fill(-1);
+    const pos: number[] = [], tri: number[] = [], mats: number[] = [], extra: C[] = [];
+    for (let t = 0; t < nT; t++) {
+      if (half[t] !== h) continue;
+      for (let k = 0; k < 3; k++) {
+        const v = T[t * 3 + k];
+        if (map[v] < 0) { map[v] = pos.length / 3; pos.push(P[v * 3], P[v * 3 + 1], P[v * 3 + 2]); }
+        tri.push(map[v]);
+      }
+      if (faceMaterial) mats.push(faceMaterial[t]);
+      if (perFace) extra.push(perFace[t]);
+    }
+    return { mesh: { positions: Float32Array.from(pos), triangles: Uint32Array.from(tri) }, faceMaterial: faceMaterial ? Uint8Array.from(mats) : undefined, perFace: perFace ? extra : undefined };
+  });
 }
 
 /**
@@ -691,8 +791,9 @@ async function contourGarmentWork(goose: ManifoldT, opts: Partial<GarmentOptions
   }
   let parts: ManifoldT[] | undefined;
   if (o.formFit && (o.split ?? 'none') === 'none') warnings.push('a form-fitting garment cannot slide on; split it to wear it');
-  if (o.split && o.split !== 'none') ({ solid, parts } = await splitGarment(solid, cav, o, warnings));
-  const result = fromManifold(solid);
+  let splitPlane: SplitPlane | undefined;
+  if (o.split && o.split !== 'none') ({ solid, parts, plane: splitPlane } = await splitGarment(solid, cav, o, warnings));
+  const result = splitPlane && parts ? meshOfHalves(parts).mesh : fromManifold(solid);
   // stripes: paint by height band
   let faceMaterial: Uint8Array | undefined;
   if (o.stripes && o.stripes > 0) {
@@ -709,7 +810,7 @@ async function contourGarmentWork(goose: ManifoldT, opts: Partial<GarmentOptions
   const holeW = 2 * Math.max(...cav.hole), headW = 2 * Math.max(...cav.headProjection);
   const tight = cav.hole.some((h, i) => h < cav.headProjection[i] + o.clearance - 1e-6);
   const note = dropsOn(o.collar) ? 'drops straight on' : tight ? 'goes on tilted, beak first through the neckline' : 'drops straight on';
-  return { mesh: result, solid, faceMaterial, centre: cav.centre, inner: cav.inner, parts, warnings: [...warnings, `collar up to ${holeW.toFixed(0)} mm across (head and beak project ${headW.toFixed(0)} mm): ${note}`] };
+  return { mesh: result, solid, faceMaterial, centre: cav.centre, inner: cav.inner, parts, splitPlane, warnings: [...warnings, `collar up to ${holeW.toFixed(0)} mm across (head and beak project ${headW.toFixed(0)} mm): ${note}`] };
 }
 
 export interface WrapOptions extends GarmentOptions {
@@ -814,7 +915,8 @@ function garmentMeanRadiusWork(garment: ManifoldT, cx: number, cy: number): numb
 function trimGarmentWork(garment: ManifoldT, o: Partial<WrapOptions>, warnings: string[] = []) {
   const floor = o.floor === undefined || o.floor === 'auto' ? floorHeight(garment) : o.floor;
   if (floor > 0) {
-    garment = garment.trimByPlane([0, 0, 1], garment.boundingBox().min[2] + floor + 0.2);
+    // a found floor is known to a hundredth; a height given by hand gets a little more room
+    garment = garment.trimByPlane([0, 0, 1], garment.boundingBox().min[2] + floor + (o.floor === undefined || o.floor === 'auto' ? 0.1 : 0.2));
     warnings.push(`removed a ${floor.toFixed(1)} mm closed bottom`);
   }
   const band = o.garmentBand;
@@ -867,12 +969,25 @@ function floorHeightWork(garment: ManifoldT): number {
   const h = bb.max[2] - bb.min[2];
   // the floor ends where the cavity starts: the section is no longer one filled disc (a hole appears, or it is well short of
   // its hull); thick-walled models (a hoodie with hands in its pocket) still fill 60% of their hull above the floor
-  let last = 0;
-  for (let z = bb.min[2] + 0.4; z < bb.min[2] + 0.4 * h; z += 0.5) {
-    const cs = garment.slice(z);
+  const filled = (z: number) => {
+    const cs = garment.slice(bb.min[2] + z);
     const area = cs.area(), hull = cs.hull().area();
-    if (!hull || cs.toPolygons().length > 1 || area / hull < 0.9) return last;
-    last = z - bb.min[2];
+    return !!hull && cs.toPolygons().length <= 1 && area / hull >= 0.9;
+  };
+  let last = 0;
+  for (let z = 0.4; z < 0.4 * h; z += 0.5) {
+    if (!filled(z)) {
+      // (a floor thinner than the first step still counts, if the very bottom is a filled disc)
+      if (!last) { if (!filled(0.05)) return 0; last = 0.05; }
+      // the floor's top is somewhere between the last filled section and this one: found to a hundredth, so the cut takes
+      // all of it (a cut at a fixed step past the last filled section left a film of a floor of 1.2 or 0.8 mm, and of any
+      // floor once the model is scaled; form fit, which carves only the body's own outline at each height, showed it as a
+      // bridge across the bottom)
+      let lo = last, hi = z;
+      for (let n = 0; n < 6; n++) { const mid = (lo + hi) / 2; if (filled(mid)) lo = mid; else hi = mid; }
+      return hi;
+    }
+    last = z;
   }
   return last;
 }
@@ -1019,9 +1134,10 @@ async function wrapGarmentWork(garment: ManifoldT, goose: ManifoldT, opts: Parti
   if (result.volume() < 0.3 * solid.volume()) warnings.push('most of the garment was inside the goose; raise the thickness or use solid mode');
   let parts: ManifoldT[] | undefined;
   if (o.formFit && (o.split ?? 'none') === 'none') warnings.push('a form-fitting garment cannot slide on; split it to wear it');
-  if (o.split && o.split !== 'none') ({ solid: result, parts } = await splitGarment(result, cav, o, warnings));
-  const out = o.tags ? fromManifoldTagged(result, o.tags.firstID, o.tags.count, o.tags.fallback ?? 0) : { mesh: fromManifold(result), faceMaterial: undefined };
-  return { mesh: out.mesh, faceMaterial: out.faceMaterial, solid: result, centre: [inner.cx, inner.cy], inner, parts, warnings, mode };
+  let splitPlane: SplitPlane | undefined;
+  if (o.split && o.split !== 'none') ({ solid: result, parts, plane: splitPlane } = await splitGarment(result, cav, o, warnings));
+  const out = splitPlane && parts ? meshOfHalves(parts, o.tags) : o.tags ? fromManifoldTagged(result, o.tags.firstID, o.tags.count, o.tags.fallback ?? 0) : { mesh: fromManifold(result), faceMaterial: undefined };
+  return { mesh: out.mesh, faceMaterial: out.faceMaterial, solid: result, centre: [inner.cx, inner.cy], inner, parts, splitPlane, warnings, mode };
 }
 
 // each of these runs in a scope of its own, so the engine's memory for what it made on the way is given back (see scoped in fit.ts)

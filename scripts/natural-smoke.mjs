@@ -93,7 +93,7 @@ console.log('3.', covered);
 check(!covered.includes('opened'), 'the covered back was opened');
 await page.screenshot({ path: join(out, 'natural-3-back-covered.png') });
 
-// 3b. a handle: grabbed on the covered garment it keeps that part in its own shape; its row slides it, and so does dragging its dot
+// 3b. a handle: grabbed on the covered garment, its row or its dot sets where that part goes, and nothing is fitted until Apply
 const resultHas = async (text) => {
   try { await page.waitForFunction((t) => document.getElementById('cloth-result').textContent.includes(t) && !document.getElementById('wrap-garment').disabled, text, { timeout: 120000 }); }
   catch (e) { console.log(`waited for "${text}" | status: ${await page.locator('#status').textContent()} | result: ${await page.locator('#cloth-result').textContent()} | handles: ${await page.inputValue('#nat-handles')} | errors: ${errors.join(' ; ')}`); throw e; }
@@ -109,14 +109,29 @@ await page.waitForSelector('.handle-row');
 const placed = await page.evaluate(() => JSON.parse(document.getElementById('nat-handles').value));
 console.log('3b.', JSON.stringify(placed), '|', (await status()).slice(0, 60));
 check(placed.length === 1 && !placed[0].keep && placed[0].r > 5, 'the handle was not placed on the garment');
+const applyOff = () => page.evaluate(() => document.getElementById('nat-apply').disabled);
+const pendingNote = () => page.evaluate(() => document.querySelector('.handle-row [data-k="pending"]').textContent);
+check(await applyOff(), 'Apply is live with nothing to apply');
 await page.fill('.handle-row [data-k="up"]', '8');
 await page.dispatchEvent('.handle-row [data-k="up"]', 'change');
-await resultHas('1 patch slid along the body');
+// the move waits: the row says so, Apply is live, and the garment shown is not fitted again
+await page.waitForTimeout(1500);
+const waiting = { note: await pendingNote(), off: await applyOff(), result: await page.locator('#cloth-result').textContent(), busy: await page.evaluate(() => document.getElementById('wrap-garment').disabled) };
+console.log('3b.', JSON.stringify({ note: waiting.note, applyOff: waiting.off }));
+check(waiting.note.includes('8 mm up') && !waiting.off, `the move is not shown as waiting: ${JSON.stringify(waiting)}`);
+check(!waiting.busy && !waiting.result.includes('slid along the body'), 'the fit ran before Apply was pressed');
 check(JSON.parse(await page.inputValue('#nat-handles'))[0].up === 8, 'the row did not set the slide');
+await page.click('#nat-apply');
+await resultHas('1 patch slid along the body');
+check(await applyOff() && (await pendingNote()) === '', 'after Apply something is still shown as waiting');
 await page.check('.handle-row [data-k="keep"]');
+check(!(await applyOff()) && (await pendingNote()).includes('Press Apply'), 'Keep its shape is not shown as waiting');
+await page.click('#nat-apply');
 await resultHas('1 patch kept in its own shape');
 await page.screenshot({ path: join(out, 'natural-3b-held.png') });
 await page.click('.handle-row [data-k="remove"]');
+check(!(await applyOff()), 'removing a handle that moved the fabric is not shown as waiting');
+await page.click('#nat-apply');
 await page.waitForFunction(() => !document.querySelector('.handle-row') && !document.getElementById('cloth-result').textContent.includes('slid along') && !document.getElementById('wrap-garment').disabled, null, { timeout: 120000 });
 // a new handle, dragged by its dot: it sits where it was clicked until it is moved
 await page.click('#nat-grab');
@@ -126,12 +141,53 @@ await page.mouse.move(cx, cy);
 await page.mouse.down();
 await page.mouse.move(cx, cy - 20, { steps: 4 });
 await page.mouse.move(cx + 10, cy - 40, { steps: 4 });
+// the distance shows beside the cursor while the dot is held
+const tip = await page.evaluate(() => { const t = document.querySelector('.handle-tip'); return t.classList.contains('hidden') ? '' : t.textContent; });
+await page.screenshot({ path: join(out, 'natural-3c-dragging.png') });
 await page.mouse.up();
-await resultHas('1 patch slid along the body');
+await page.waitForTimeout(1200);
 const dragged = JSON.parse(await page.inputValue('#nat-handles'))[0];
-console.log('3d.', JSON.stringify(dragged));
+console.log('3d.', JSON.stringify(dragged), '| tip:', tip, '| row:', await pendingNote());
+check(/\d mm up/.test(tip), `the distance did not show while dragging: "${tip}"`);
 check(dragged.up > 2 && dragged.around !== 0, `the drag did not slide the handle: ${JSON.stringify(dragged)}`);
+check(!(await applyOff()) && (await pendingNote()).includes('mm up') && !(await page.locator('#cloth-result').textContent()).includes('slid along the body'), 'the drag was fitted before Apply, or is not shown as waiting');
+// a second drag adds to the first, still without a fit
+await page.mouse.move(cx + 10, cy - 40);
+await page.mouse.down();
+await page.mouse.move(cx + 10, cy - 55, { steps: 4 });
+await page.mouse.up();
+await page.waitForTimeout(400);
+const again = JSON.parse(await page.inputValue('#nat-handles'))[0];
+check(again.up > dragged.up + 1, `the second drag did not add to the first: ${again.up} after ${dragged.up}`);
+await page.screenshot({ path: join(out, 'natural-3c-waiting.png') });
+await page.click('#nat-apply');
+await resultHas('1 patch slid along the body');
+check(await applyOff(), 'Apply is still live after the fit');
+// a second handle, on fabric the first one has slid: it starts with that slide (so it holds the fabric where it is now, and
+// nothing waits for Apply), and sliding it leaves the first handle's own slide as it was
+await page.click('#nat-grab');
+await page.mouse.click(cx + 10, cy - 38);
+await page.waitForFunction(() => document.querySelectorAll('.handle-row').length === 2);
+const pair = JSON.parse(await page.inputValue('#nat-handles'));
+console.log('3e.', JSON.stringify(pair[1]), '| apply off:', await applyOff());
+check(pair[1].up > 0.5, `the second handle did not take up the slide of the fabric under it: ${JSON.stringify(pair[1])}`);
+check(await applyOff(), 'a handle that only holds the fabric where it is shows as waiting');
+await page.mouse.move(cx + 10, cy - 38);
+await page.mouse.down();
+await page.mouse.move(cx + 10, cy - 30, { steps: 3 });
+await page.mouse.move(cx + 10, cy - 20, { steps: 3 });
+await page.mouse.up();
+await page.waitForTimeout(400);
+const pairMoved = JSON.parse(await page.inputValue('#nat-handles'));
+check(pairMoved[1].up < pair[1].up - 1 && pairMoved[0].up === again.up && pairMoved[0].around === again.around, `the second drag: ${JSON.stringify(pairMoved)}`);
+await page.click('#nat-apply');
+await resultHas('2 patches slid along the body');
+await page.screenshot({ path: join(out, 'natural-3e-two-handles.png') });
+await page.click('.handle-row:nth-child(2) [data-k="remove"]');
+await page.click('#nat-apply');
+await resultHas('1 patch slid along the body');
 await page.check('.handle-row [data-k="keep"]');
+await page.click('#nat-apply');
 await resultHas('1 patch kept in its own shape');
 await page.screenshot({ path: join(out, 'natural-3d-dragged.png') });
 
@@ -142,6 +198,49 @@ await page.selectOption('#cloth-split', 'sides');
 const split = await fit();
 console.log('4.', split);
 check(split.includes('split into 2 halves'), 'the natural fit was not split');
+// the 3MF holds the halves as two objects (it used to hold them fused, with the pockets shut inside), each a closed solid;
+// and the same with the cut the other way, and after the Paint tab's Refine has rebuilt the mesh
+const { parse3mf } = await import('../src/threemf-parse.ts');
+const { toManifold } = await import('../src/fit.ts');
+const halvesIn3mf = async (what) => {
+  const [d3] = await Promise.all([page.waitForEvent('download', { timeout: 30000 }), page.click('#export-3mf')]);
+  const objects = await parse3mf(new Uint8Array(readFileSync(await d3.path())));
+  check(objects.length === 2, `${what}: the 3MF holds ${objects.length} object(s), not the two halves`);
+  const vols = [];
+  for (const o of objects) {
+    const m = await toManifold(o.mesh); // throws if the half is not a closed solid
+    const bodies = m.decompose().map((b) => b.volume()).sort((x, y) => y - x);
+    check(bodies[0] > 0.95 * m.volume(), `${what}: a half is in pieces (${bodies.map((v) => v.toFixed(0)).join(', ')} mm³)`);
+    vols.push(Math.round(m.volume()));
+  }
+  console.log(`   ${what}: 3MF objects`, JSON.stringify(objects.map((o) => o.name)), 'mm³', vols.join(' + '));
+  return vols;
+};
+await halvesIn3mf('left and right');
+check((await page.evaluate(() => document.getElementById('export-info').textContent)).includes('two objects'), 'the export note does not say the 3MF holds two objects');
+await page.selectOption('#cloth-split', 'front-back');
+const fb = await fit();
+check(fb.includes('split into 2 halves'), 'the front and back split did not happen');
+const fbVols = await halvesIn3mf('front and back');
+check(Math.abs(fbVols[0] - fbVols[1]) > 1, 'front and back halves should differ');
+// the cut placed by hand: the sheet shows it until the garment is made with it, and the halves follow it
+const cutShown = () => page.evaluate(() => window.__goose.cutShown);
+check(!(await cutShown()), 'the cut still shows after the garment was made with it');
+const setBox = async (id, v) => { await page.fill(id, v); await page.dispatchEvent(id, 'input'); await page.dispatchEvent(id, 'change'); };
+await setBox('#cloth-split-move', '6');
+await setBox('#cloth-split-lean', '12');
+check(await cutShown(), 'the cut does not show while it is being placed');
+await page.screenshot({ path: join(out, 'natural-4-cut-placed.png') });
+const placedCut = await fit();
+check(placedCut.includes('split into 2 halves'), 'the placed cut did not split the garment');
+check(!(await cutShown()), 'the cut still shows after the fit');
+const placedVols = await halvesIn3mf('front and back, cut moved 6 mm back and leaned 12 degrees');
+check(placedVols[0] > fbVols[0] * 1.03 && placedVols[1] < fbVols[1], `moving the cut back did not grow the front half: ${placedVols} against ${fbVols}`);
+await setBox('#cloth-split-move', '0');
+await setBox('#cloth-split-lean', '0');
+await page.screenshot({ path: join(out, 'natural-4-front-back.png') });
+await page.selectOption('#cloth-split', 'sides');
+await fit();
 // 4b. form fit with the halves, the neck 3 mm wider, and the head's room behind the neck: all three reach the natural fit
 await page.check('#cloth-form-fit');
 await page.fill('#cloth-gap', '3');
@@ -181,8 +280,9 @@ const [dl2] = await Promise.all([page.waitForEvent('download', { timeout: 30000 
 check(dl2.suggestedFilename().endsWith('.wrapped.stl'), `exported as ${dl2.suggestedFilename()}`);
 await page.screenshot({ path: join(out, 'natural-6-wrap.png') });
 
-// 7. saved with the natural fit, it comes back with it after a reload
+// 7. saved with the natural fit and split in two, it comes back with both after a reload
 await page.selectOption('#cloth-fit', 'natural');
+await page.selectOption('#cloth-split', 'sides');
 const before = await fit();
 await page.click('#save-library');
 await page.waitForSelector('#save-name');
@@ -200,6 +300,8 @@ console.log('7.', JSON.stringify(reopened));
 check(reopened.fit === 'natural' && reopened.result.includes('opened'), 'the saved natural fit did not come back');
 check(await page.locator('.handle-row').count() === 1 && reopened.result.includes('slid along the body'), 'the saved handle did not come back');
 check(reopened.result.replace(/Done in [\d.]+ s/, '') === before.replace(/Done in [\d.]+ s/, ''), 'the reopened fit differs from the saved one');
+check(reopened.result.includes('split into 2 halves'), 'the saved split did not come back');
+await halvesIn3mf('reopened from the library');
 
 // 8. the same build as it would have been saved before the natural fit existed (no fit choice in its settings) opens with the wrap;
 // a model loaded by hand afterwards goes back to the natural fit

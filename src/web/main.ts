@@ -22,7 +22,7 @@ import { decodePart, encodePart } from '../part-file.ts';
 import { PaintModel } from '../paint-model.ts';
 import { billOf, faceMatrix, fitFace, type Bill, type FaceKind, type FacePlacement } from '../face.ts';
 import { DEFAULT_NECK, fitOnNeck, makeNeckBand, SLOT_SKIN, type NeckBand, type NeckOptions } from '../neck.ts';
-import { contourGarment, wrapGarment, cavityProfile, wrapFrame, trimGarment, type Cavity, type GarmentOptions, type WrapOptions } from '../clothing.ts';
+import { contourGarment, wrapGarment, cavityProfile, wrapFrame, trimGarment, halvesOfMesh, splitCut, type Cavity, type GarmentOptions, type SplitPlane, type WrapOptions } from '../clothing.ts';
 import { naturalFit, naturalFrame, naturalGrab, type NaturalHandle, type NaturalOptions } from '../natural-fit.ts';
 import { expandRuns, type GooseColors } from '../goose-colors.ts';
 import { addMagnetHole } from '../hole.ts';
@@ -650,7 +650,7 @@ function clearModel() {
   retire(gone);
   updatePaintButton();
   accessoryMesh = null;
-  garmentParts = null;
+  garmentParts = null; garmentSplit = null;
   loadSerial++;
   if (accessoryObject) { accessoryPivot.remove(accessoryObject); accessoryObject.geometry.dispose(); accessoryObject = null; gizmo.detach(); }
   if (ghost) { scene.remove(ghost); ghost.geometry.dispose(); ghost = null; cropKey = ''; }
@@ -1357,7 +1357,7 @@ function updateExports() {
     info = `${what}: ${paint.count.toLocaleString()} faces, ${used} colour${used === 1 ? '' : 's'}.`;
     if (paint.trees.size) info += ` ${paint.trees.size.toLocaleString()} face${paint.trees.size === 1 ? ' is' : 's are'} painted in part, which Bambu Studio, OrcaSlicer and PrusaSlicer read from the 3MF.`;
     if (fittedBand) info += ' The neck band is its own part: a second STL, or a second part in the 3MF.';
-    if (!fitted && garmentParts) info += ` STL gives ${garmentParts.length} files, one per half.`;
+    if (!fitted && garmentParts) info += garmentSplit ? ` It is in ${garmentParts.length} halves: the 3MF holds them as two objects, STL gives one file per half.` : ` STL gives ${garmentParts.length} files, one per half.`;
   }
   $('export-info').textContent = info;
 }
@@ -1488,9 +1488,10 @@ $('fit').onclick = () => { void runFit(); };
 /** STL: the fitted part (plus the neck band as a second file), or a garment, one file per half when it is split. */
 $('export-fitted').onclick = () => {
   if (!paint) return;
-  if (!fitted && garmentParts) { garmentParts.forEach((p, i) => setTimeout(() => download(`${garmentName}.${'ab'[i] ?? i}.stl`, serializeStl(p)), i * 300)); return; }
-  download(`${exportName()}.stl`, serializeStl(paint.mesh));
-  if (fittedBand) setTimeout(() => download('accessory.neck.band.stl', serializeStl(fromManifold(fittedBand!))), 300);
+  if (!fitted && garmentParts) { downloadAll(garmentParts.map((p, i) => [`${garmentName}.${'ab'[i] ?? i}.stl`, serializeStl(p)])); return; }
+  const files: [string, Uint8Array][] = [[`${exportName()}.stl`, serializeStl(paint.mesh)]];
+  if (fittedBand) files.push(['accessory.neck.band.stl', serializeStl(fromManifold(fittedBand))]);
+  downloadAll(files);
 };
 
 // ---------- paint ----------
@@ -1566,6 +1567,12 @@ function painted3mf(): { bytes: Uint8Array; note: string } {
   const used = paint.materialsUsed();
   const names = palette.filter((_, i) => used.has(i)).map((m) => m.name).join(', ');
   const part = paintedForExport();
+  if (!fitted && garmentSplit) {
+    // a split garment: each half an object of its own, with the paint that is on it
+    const halves = halvesOfMesh(part.mesh, garmentSplit, part.faceMaterial, part.paintCodes);
+    const parts = halves.map((h, i) => ({ name: `${garmentName} half ${'AB'[i]}`, material: 0, mesh: h.mesh, faceMaterial: h.faceMaterial, paintCodes: h.perFace }));
+    return { bytes: write3mfParts(parts, palette, garmentName, true), note: `3MF exported with the two halves as separate objects, with colours: ${names}.` };
+  }
   if (fittedBand) {
     // the painted accessory and the band as two parts of one object
     const parts = [{ name: 'Accessory', material: 0, ...part }, { name: 'Neck band', mesh: fromManifold(fittedBand), material: 0 }];
@@ -2032,6 +2039,7 @@ function setTab(name: string) {
   $('library-detail').classList.toggle('hidden', !lib);
   if (lib) void library.show();
   guides.visible = name === 'clothing';
+  updateCutGuide();
   // magnet positions are not for clothing: the list goes on the Clothing tab, and while a garment is being painted
   $('points-section').classList.toggle('hidden', name === 'clothing' || (name === 'paint' && !!garmentKind && !fitted));
   // a model changes use with the tab (unless something is already fitted): a garment carries no puck, an accessory may need one
@@ -2155,6 +2163,7 @@ function garmentOptions(): Partial<WrapOptions> {
     hemBand: num('cloth-hem-band'), stripes: num('cloth-stripes'), axisToNeck: num('cloth-lean'),
     split: $<HTMLSelectElement>('cloth-split').value as GarmentOptions['split'], formFit: $<HTMLInputElement>('cloth-form-fit').checked,
     splitMagnets: num('cloth-split-magnets'), splitMagnetDiameter: num('cloth-split-magnet-dia'), splitMagnetThickness: num('cloth-split-magnet-thick'),
+    splitMove: num('cloth-split-move'), splitTurn: num('cloth-split-turn'), splitLean: num('cloth-split-lean'),
     keepTop: num('cloth-keep-top'), liner: num('cloth-liner'), smoothModel: num('cloth-smooth-model'), garmentTurn: num('wrap-turn'), garmentShift: [num('wrap-dx'), num('wrap-dy')],
     garmentBand: [num('wrap-band-lo'), $<HTMLInputElement>('wrap-band-hi').value === '' ? Infinity : num('wrap-band-hi')],
     garmentCrop: [num('wrap-crop-l'), num('wrap-crop-r'), num('wrap-crop-f'), num('wrap-crop-b')],
@@ -2178,6 +2187,7 @@ function naturalOptions(): NaturalOptions {
     clearance: o.clearance, minWall: Math.max(0.4, o.thickness ?? 1.2), collar: o.collar,
     collarGap: o.collarGap, neckSpread: o.neckSpread, neckSpreadHeight: o.neckSpreadHeight, formFit: o.formFit,
     split: o.split, splitMagnets: o.splitMagnets, splitMagnetDiameter: o.splitMagnetDiameter, splitMagnetThickness: o.splitMagnetThickness,
+    splitMove: o.splitMove, splitTurn: o.splitTurn, splitLean: o.splitLean,
     tags: o.tags, handles: readHandles(),
   };
 }
@@ -2234,26 +2244,61 @@ function handleTarget(): { object: THREE.Object3D; fitted: boolean } | null {
   if (ghost && ghost.visible) { ghost.updateMatrixWorld(true); return { object: ghost, fitted: false }; }
   return null;
 }
-/** Draws each handle's dot on the garment, with a ring the size of its patch. */
+/** The same handle on another list: a handle is known by where it took hold of the model. */
+const sameHandle = (a: PanelHandle, b: PanelHandle) => a.angle === b.angle && a.z === b.z;
+/** The handles the garment shown was fitted with: their slides are already in it. */
+let fittedHandles: PanelHandle[] = [];
+/** How far a handle is still to slide: its slide, less what the garment shown already has of it. */
+function pendingMove(h: PanelHandle): { up: number; around: number } {
+  const f = handleTarget()?.fitted ? fittedHandles.find((b) => sameHandle(b, h)) : undefined;
+  return { up: (h.up ?? 0) - (f?.up ?? 0), around: (h.around ?? 0) - (f?.around ?? 0) };
+}
+/** Whether the handles differ from what the garment shown was fitted with, so Apply has something to do. */
+const handlesPending = () => !!accessoryManifold && handleKey(readHandles()) !== (handleTarget()?.fitted ? fittedHandleKey : '[]');
+/** Apply is live while there is a move, a size or a Keep its shape that the garment shown does not have yet. */
+function updateApply() {
+  const b = $<HTMLButtonElement>('nat-apply');
+  const pending = handlesPending();
+  b.disabled = !pending || garmentBusy;
+  b.classList.toggle('primary', pending);
+  b.title = pending ? 'Fit again with the handles as they are now' : 'Nothing to apply: move a handle first';
+}
+/**
+ * Draws each handle on the garment: a ring the size of its patch on the part it holds, its dot where that part is to go,
+ * and a line between the two while the move has not been applied.
+ */
 function renderHandleMarks() {
-  for (const c of [...handleGroup.children]) { handleGroup.remove(c); ((c as THREE.Mesh).material as THREE.Material).dispose(); }
+  refreshHandleRows(); // what is waiting for Apply depends on the garment shown, as the marks do
+  for (const c of [...handleGroup.children]) { handleGroup.remove(c); ((c as THREE.Mesh).material as THREE.Material).dispose(); if (c.userData.own) (c as THREE.Line).geometry.dispose(); }
   const list = readHandles();
   const target = tab === 'clothing' && clothFit() === 'natural' && accessoryManifold && gooseManifold && list.length ? handleTarget() : null;
   if (!target) return;
   const { axis, front } = naturalFrame(accessoryManifold!, gooseManifold, naturalOptions());
   const ray = new THREE.Raycaster();
+  // the garment's outside along a direction from the axis at a height
+  const outside = (th: number, z: number) => {
+    const out = new THREE.Vector3(Math.cos(th), Math.sin(th), 0);
+    ray.set(new THREE.Vector3(axis[0], axis[1], z).addScaledVector(out, 400), out.clone().negate());
+    return { out, hit: ray.intersectObject(target.object)[0] };
+  };
   list.forEach((h, i) => {
     const mark = target.fitted ? handleMarks?.[i] : null;
     const th = mark ? Math.atan2(mark[1] - axis[1], mark[0] - axis[0]) : front + (h.angle * Math.PI) / 180;
-    const out = new THREE.Vector3(Math.cos(th), Math.sin(th), 0), z = mark ? mark[2] : h.z;
-    // the garment's outside along that direction: where the dot sits when the fit has not said, and which way the ring faces
-    ray.set(new THREE.Vector3(axis[0], axis[1], z).addScaledVector(out, 400), out.clone().negate());
-    const hit = ray.intersectObject(target.object)[0];
+    const z = mark ? mark[2] : h.z;
+    const { out, hit } = outside(th, z);
     const at = mark ? new THREE.Vector3(...mark) : hit ? hit.point.clone() : new THREE.Vector3(axis[0], axis[1], z).addScaledVector(out, h.r ?? 40);
     const normal = hit?.face && hit.point.distanceTo(at) < 6 ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld).normalize() : out;
     const colour = h.keep ? 0xe0592a : 0x2f6fdf;
+    // where the part is to go: round the body and up from where it is, on the garment's outside there
+    const move = pendingMove(h), moving = Math.abs(move.up) > 0.01 || Math.abs(move.around) > 0.01;
+    let to = at;
+    if (moving) {
+      const th2 = th + move.around / Math.max(5, h.r ?? 40), z2 = z + move.up;
+      const there = outside(th2, z2);
+      to = there.hit ? there.hit.point.clone() : new THREE.Vector3(axis[0], axis[1], z2).addScaledVector(there.out, Math.hypot(at.x - axis[0], at.y - axis[1]));
+    }
     const dot = new THREE.Mesh(handleDot, new THREE.MeshBasicMaterial({ color: colour, depthTest: false, transparent: true, opacity: i === activeHandle ? 1 : 0.85 }));
-    dot.position.copy(at);
+    dot.position.copy(to);
     dot.renderOrder = 20;
     dot.userData = { handle: i };
     const ringLine = new THREE.LineLoop(handleRing, new THREE.LineBasicMaterial({ color: colour, depthTest: false, transparent: true, opacity: 0.9 }));
@@ -2261,7 +2306,11 @@ function renderHandleMarks() {
     ringLine.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), normal);
     ringLine.scale.setScalar(h.size);
     ringLine.renderOrder = 19;
-    handleGroup.add(dot, ringLine);
+    const link = new THREE.Line(new THREE.BufferGeometry().setFromPoints([at, to]), new THREE.LineBasicMaterial({ color: colour, depthTest: false, transparent: true, opacity: 0.9 }));
+    link.renderOrder = 19;
+    link.visible = moving;
+    link.userData = { link: i, own: true, from: at.clone() };
+    handleGroup.add(dot, ringLine, link);
   });
 }
 /** The handles' rows in the panel: size, slide and Keep its shape for each. */
@@ -2274,7 +2323,8 @@ function renderHandleList() {
     row.className = `handle-row${i === activeHandle ? ' active' : ''}`;
     row.innerHTML = `<div class="field"><span>Handle ${i + 1}</span><span class="val"><span class="unit">size</span><input type="number" min="3" max="60" step="1" data-k="size" /><span class="unit">mm</span><button type="button" class="icon" data-k="remove" title="Remove this handle">✕</button></span></div>
       <div class="field"><span>Slide</span><span class="val"><span class="unit">up</span><input type="number" min="-80" max="80" step="1" data-k="up" /><span class="unit">round</span><input type="number" min="-80" max="80" step="1" data-k="around" /><span class="unit">mm</span></span></div>
-      <label class="check"><input type="checkbox" data-k="keep" /> Keep its shape</label>`;
+      <label class="check"><input type="checkbox" data-k="keep" /> Keep its shape</label>
+      <p class="small muted handle-pending" data-k="pending"></p>`;
     const field = (k: string) => row.querySelector<HTMLInputElement>(`[data-k="${k}"]`)!;
     field('size').value = String(h.size); field('up').value = String(h.up ?? 0); field('around').value = String(h.around ?? 0); field('keep').checked = !!h.keep;
     const changed = () => {
@@ -2290,29 +2340,46 @@ function renderHandleList() {
     row.addEventListener('pointerdown', () => { if (activeHandle !== i) { activeHandle = i; for (const [n, el] of [...box.children].entries()) el.classList.toggle('active', n === i); renderHandleMarks(); } });
     box.append(row);
   });
+  refreshHandleRows();
 }
-/** After a handle is added, changed or removed: keep it, show it, and fit again when a fitted garment is showing. */
-let refitTimer = 0;
+/** A move as words: "12 mm up, 5 mm round" (round the body is signed as its box in the row is). */
+const moveText = (up: number, around: number) => {
+  const mm = (v: number) => v.toFixed(Math.abs(v) % 1 ? 1 : 0);
+  const parts = [Math.abs(up) < 0.25 ? '' : `${mm(Math.abs(up))} mm ${up > 0 ? 'up' : 'down'}`, Math.abs(around) < 0.25 ? '' : `${mm(around)} mm round`];
+  return parts.filter(Boolean).join(', ') || 'no distance';
+};
+/** Marks the active row and says, on each, what is waiting for Apply. */
+function refreshHandleRows() {
+  const list = readHandles(), fitted = !!handleTarget()?.fitted;
+  // while any handle slides, every handle counts: the ones left where they are hold their part
+  const live = list.some((h) => h.up || h.around);
+  for (const [n, el] of [...$('nat-handle-list').children].entries()) {
+    el.classList.toggle('active', n === activeHandle);
+    const h = list[n], note = el.querySelector<HTMLElement>('[data-k="pending"]');
+    if (!h || !note) continue;
+    const was = fitted ? fittedHandles.find((b) => sameHandle(b, h)) : undefined;
+    const move = pendingMove(h), moving = Math.abs(move.up) > 0.01 || Math.abs(move.around) > 0.01;
+    const other = !!h.keep !== !!was?.keep || ((live || !!h.keep) && !!was && was.size !== h.size);
+    note.textContent = moving ? `To move ${moveText(move.up, move.around)}. Press Apply to see it.` : other ? 'Changed. Press Apply to see it.' : '';
+  }
+  updateApply();
+}
+/** After a handle is added, changed or removed: keep it and show it. Nothing is fitted until Apply (or Fit loaded model) is pressed. */
 function handlesChanged(list: PanelHandle[], rebuild = false) {
   const before = readHandles(), old = handleMarks;
   writeHandles(list);
-  // when the fit shown still stands (nothing that pulls or holds changed), its marks stay with their handles
-  const stands = !!handleTarget()?.fitted && handleKey(list) === fittedHandleKey;
-  handleMarks = stands ? list.map((h) => { const k = before.findIndex((b) => b.angle === h.angle && b.z === h.z); return k >= 0 ? old?.[k] ?? null : null; }) : null;
-  if (rebuild) renderHandleList();
-  else for (const [n, el] of [...$('nat-handle-list').children].entries()) el.classList.toggle('active', n === activeHandle);
+  // the garment shown is as it was: each handle keeps the place the last fit left it
+  handleMarks = handleTarget()?.fitted ? list.map((h) => { const k = before.findIndex((b) => sameHandle(b, h)); return k >= 0 ? old?.[k] ?? null : null; }) : null;
+  if (rebuild) renderHandleList(); else refreshHandleRows();
   renderHandleMarks();
-  clearTimeout(refitTimer);
-  if (!handleTarget()?.fitted) return;
-  // a handle that neither pulls nor holds changes nothing: the garment shown already is the fit
-  if (handleKey(list) === fittedHandleKey) return;
-  // not while a fit runs or a dot is being dragged: the garment under the cursor would be replaced
-  const again = () => { if (garmentBusy || handleDrag) refitTimer = window.setTimeout(again, 300); else if (handleTarget()?.fitted) void makeGarment('wrap'); };
-  refitTimer = window.setTimeout(again, 350);
 }
-/** What the handles do to a fit, as text: the ones that pull or hold. */
-const handleKey = (list: PanelHandle[]) => JSON.stringify(list.filter((h) => h.up || h.around || h.keep).map((h) => [h.angle, h.z, h.size, h.up ?? 0, h.around ?? 0, !!h.keep]));
-/** The handles the garment shown was fitted with. */
+$('nat-apply').onclick = () => { if (handlesPending() && !garmentBusy) void makeGarment('wrap'); };
+/** What the handles do to a fit, as text. While any of them slides they all count (one left where it is holds its part); else only those that keep their shape. */
+const handleKey = (list: PanelHandle[]) => {
+  const live = list.some((h) => h.up || h.around);
+  return JSON.stringify(list.filter((h) => live || h.keep).map((h) => [h.angle, h.z, h.size, h.up ?? 0, h.around ?? 0, !!h.keep]));
+};
+/** What the handles of the garment shown did to it (see `fittedHandles`). */
 let fittedHandleKey = '[]';
 $('nat-grab').onclick = () => {
   if (!accessoryManifold) { status('Load a model first: a handle takes hold of a part of it.'); return; }
@@ -2340,17 +2407,25 @@ function grabAt(e: PointerEvent) {
   const at = naturalGrab(accessoryManifold, gooseManifold, naturalOptions(), [hit.point.x, hit.point.y, hit.point.z], target.fitted);
   if (at.radius === null) { status('That spot is not on the loaded model. Click on the garment itself.'); return; }
   const list = readHandles();
-  list.push({ angle: at.angle, z: at.z, r: at.radius, size: 12, up: 0, around: 0, keep: false });
+  // fabric the other handles have already slid is held where it is now: the new handle starts with that slide, and the
+  // garment shown has it already
+  const handle: PanelHandle = { angle: at.angle, z: at.z, r: at.radius, size: 12, up: at.up, around: at.around, keep: false };
+  list.push(handle);
+  if (target.fitted) { fittedHandles = [...fittedHandles, { ...handle }]; fittedHandleKey = handleKey(fittedHandles); }
   activeHandle = list.length - 1;
   setGrabMode(false);
   handlesChanged(list, true);
   // on a fitted garment the dot sits where it was clicked (the handle's own place is on the model before fitting)
-  if (target.fitted && handleMarks) { handleMarks[list.length - 1] = [hit.point.x, hit.point.y, hit.point.z]; renderHandleMarks(); }
-  status(`Handle ${list.length} is on. Drag its dot to slide that part of the fabric, or switch on Keep its shape on the left.`);
+  if (target.fitted) { handleMarks ??= list.map(() => null); handleMarks[list.length - 1] = [hit.point.x, hit.point.y, hit.point.z]; renderHandleMarks(); }
+  status(`Handle ${list.length} is on. Drag its dot to where that part of the fabric should go, then press Apply.`);
 }
 // dragging a handle's dot over the garment slides its part to where the dot is let go: up and down by its height, round the
 // body by its angle about the model's axis
-let handleDrag: { dot: THREE.Mesh; start: THREE.Vector3; plane: THREE.Plane; axis: [number, number]; object: THREE.Object3D; up: number; turn: number } | null = null;
+let handleDrag: { dot: THREE.Mesh; link: THREE.Line | null; start: THREE.Vector3; plane: THREE.Plane; axis: [number, number]; object: THREE.Object3D; up: number; turn: number; before: { up: number; around: number } } | null = null;
+// the distance, beside the cursor while a dot is dragged
+const handleTip = document.createElement('div');
+handleTip.className = 'handle-tip hidden';
+document.body.append(handleTip);
 let handleDragged = false;
 function rayAt(e: PointerEvent) {
   const rect = renderer.domElement.getBoundingClientRect();
@@ -2372,8 +2447,11 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   if (!best) return;
   controls.enabled = false;
   activeHandle = best.userData.handle;
+  const held = readHandles()[activeHandle];
   handleDrag = {
     dot: best, start: best.position.clone(), object: target.object, up: 0, turn: 0,
+    link: (handleGroup.children.find((c) => c.userData.link === activeHandle) as THREE.Line | undefined) ?? null,
+    before: held ? pendingMove(held) : { up: 0, around: 0 },
     plane: new THREE.Plane().setFromNormalAndCoplanarPoint(camera.getWorldDirection(new THREE.Vector3()).negate(), best.position),
     axis: naturalFrame(accessoryManifold, gooseManifold, naturalOptions()).axis,
   };
@@ -2390,14 +2468,23 @@ window.addEventListener('pointermove', (e) => {
   handleDrag.turn = turn - Math.PI * 2 * Math.round(turn / (Math.PI * 2));
   handleDrag.up = p.z - s.z;
   handleDrag.dot.position.copy(p);
+  if (handleDrag.link) { handleDrag.link.geometry.setFromPoints([handleDrag.link.userData.from as THREE.Vector3, p]); handleDrag.link.visible = true; }
   const h = readHandles()[activeHandle];
-  if (h) status(`Sliding handle ${activeHandle + 1}: ${handleDrag.up.toFixed(0)} mm up, ${(handleDrag.turn * (h.r ?? 40)).toFixed(0)} mm round. Let go to fit.`);
+  if (!h) return;
+  // the whole move waiting for Apply: what was already set, and this drag on top
+  const words = moveText(handleDrag.before.up + handleDrag.up, handleDrag.before.around + handleDrag.turn * (h.r ?? 40));
+  handleTip.textContent = words;
+  handleTip.style.left = `${e.clientX + 16}px`;
+  handleTip.style.top = `${e.clientY - 12}px`;
+  handleTip.classList.remove('hidden');
+  status(`Handle ${activeHandle + 1}: ${words}. Let go, then press Apply to see it.`);
 });
 window.addEventListener('pointerup', () => {
   if (!handleDrag) return;
   const { up, turn, dot, start } = handleDrag;
   handleDrag = null;
   controls.enabled = true;
+  handleTip.classList.add('hidden');
   const list = readHandles(), h = list[activeHandle];
   if (!h || dot.position.distanceTo(start) < 0.7) { renderHandleMarks(); return; }
   handleDragged = true;
@@ -2406,6 +2493,8 @@ window.addEventListener('pointerup', () => {
   h.up = Math.min(80, Math.max(-80, half((h.up ?? 0) + up)));
   h.around = Math.min(80, Math.max(-80, half((h.around ?? 0) + turn * (h.r ?? 40))));
   handlesChanged(list, true);
+  const move = pendingMove(h);
+  status(`Handle ${activeHandle + 1} is set to move ${moveText(move.up, move.around)}. Press Apply to see it, or keep adjusting.`);
 });
 
 // ghost preview of the loaded model, cropped, where the fit will put it; the body profile is cached per hem/neck/lean
@@ -2414,6 +2503,7 @@ let cropKey = '', ghost: THREE.Mesh | null = null;
 let previewTimer = 0;
 function hideGhost() { if (ghost) ghost.visible = false; }
 function wrapPreview() {
+  updateCutGuide();
   if (tab !== 'clothing' || !accessoryManifold || !gooseManifold) { hideGhost(); return; }
   if (accessoryObject) accessoryObject.visible = false;
   const o = garmentOptions();
@@ -2457,8 +2547,58 @@ function updateGuides() {
   const cx = bb ? (bb.min.x + bb.max.x) / 2 : 115, cy = bb ? (bb.min.y + bb.max.y) / 2 : 140;
   hemRing.position.set(cx, cy, o.hem!);
   neckRing.position.set(cx, cy, o.neck!);
+  updateCutGuide();
 }
 for (const id of ['cloth-hem', 'cloth-neck']) $<HTMLInputElement>(id).oninput = updateGuides;
+
+// ---------- the cut of a split garment: a sheet in the view while it is being placed ----------
+const cutGuide = new THREE.Group();
+{
+  const colour = 0xf2b84b;
+  const sheet = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: colour, transparent: true, opacity: 0.2, side: THREE.DoubleSide, depthWrite: false }));
+  const edge = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]].map(([x, y]) => new THREE.Vector3(x, y, 0))), new THREE.LineBasicMaterial({ color: colour }));
+  // where it turns and leans: the upright through its middle
+  const spine = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, -0.5, 0), new THREE.Vector3(0, 0.5, 0)]), new THREE.LineBasicMaterial({ color: colour, transparent: true, opacity: 0.6 }));
+  sheet.renderOrder = 15;
+  cutGuide.add(sheet, edge, spine);
+}
+cutGuide.matrixAutoUpdate = false;
+cutGuide.visible = false;
+scene.add(cutGuide);
+const cutKey = (o: Partial<GarmentOptions>) => JSON.stringify([o.split, o.splitMove, o.splitTurn, o.splitLean]);
+/** the cut the garment shown was made with: the sheet goes once the garment has it, and comes back when the cut is changed */
+let cutFittedKey = '';
+/** the body's axis for a shirt or the wrap, kept per hem, neck and lean (it takes a moment to measure) */
+let cutCavKey = '', cutCav: Cavity | null = null, cutTimer = 0;
+/** Shows the cut where the next fit will make it, or hides it: no split, another tab, or the garment shown is already cut there. */
+function updateCutGuide() {
+  const o = garmentOptions();
+  if (tab !== 'clothing' || !gooseManifold || !o.split || o.split === 'none' || (fittedObject && cutKey(o) === cutFittedKey)) { cutGuide.visible = false; return; }
+  let cav: Pick<Cavity, 'centre' | 'front' | 'shear'>, hem = o.hem!, neck = o.neck!;
+  if (accessoryManifold && clothFit() === 'natural') {
+    // a loaded model keeps its shape about the axis through the neck, from its own bottom to its top
+    const f = naturalFrame(accessoryManifold, gooseManifold, naturalOptions());
+    cav = { centre: f.axis, front: f.front, shear: { sx: 0, sy: 0, z0: f.span[0] } };
+    [hem, neck] = f.span;
+  } else {
+    if (neck <= hem) { cutGuide.visible = false; return; }
+    const key = [o.hem, o.neck, o.axisToNeck, o.frontOffset].join('/');
+    if (key !== cutCavKey || !cutCav) {
+      cutCavKey = key;
+      cutCav = null;
+      cutGuide.visible = false;
+      clearTimeout(cutTimer);
+      cutTimer = window.setTimeout(() => { cutCav = cavityProfile(gooseManifold, o); updateCutGuide(); }, 60);
+      return;
+    }
+    cav = cutCav;
+  }
+  const cut = splitCut(cav, { ...o, split: o.split, hem, neck });
+  const across = new THREE.Vector3(...cut.across).multiplyScalar(170), up = new THREE.Vector3(...cut.up).multiplyScalar(neck - hem + 36);
+  cutGuide.matrix.makeBasis(across, up, new THREE.Vector3(...cut.normal)).setPosition(...cut.pivot);
+  cutGuide.visible = true;
+}
+for (const id of ['cloth-split', 'cloth-split-move', 'cloth-split-turn', 'cloth-split-lean', 'cloth-lean', 'cloth-front']) for (const ev of ['input', 'change']) $(id).addEventListener(ev, updateCutGuide);
 
 async function makeGarment(kind: 'shirt' | 'wrap') {
   const o = garmentOptions();
@@ -2469,18 +2609,24 @@ async function makeGarment(kind: 'shirt' | 'wrap') {
   $<HTMLButtonElement>('make-shirt').disabled = true;
   $<HTMLButtonElement>('wrap-garment').disabled = true;
   garmentBusy = true;
+  updateApply();
   await new Promise((r) => setTimeout(r, 20));
   try {
     const t0 = performance.now();
-    const handlesNow = natural ? handleKey(readHandles()) : '[]';
+    const handlesFit = natural ? readHandles() : [];
+    const handlesNow = handleKey(handlesFit);
     const fit = natural ? await naturalFit(accessoryManifold!, gooseManifold, naturalOptions()) : null;
     const g = fit ? { ...fit, warnings: fit.notes } : kind === 'shirt' ? await contourGarment(gooseManifold, o) : await wrapGarment(accessoryManifold!, gooseManifold, o);
     clearFitted();
     showFitted(g.mesh, g.faceMaterial);
     garmentParts = g.parts && g.parts.length > 1 ? g.parts.map((p) => fromManifold(p)) : null;
+    garmentSplit = garmentParts?.length === 2 ? g.splitPlane ?? null : null;
     garmentKind = kind;
+    cutFittedKey = cutKey(o);
+    updateCutGuide();
     handleMarks = fit?.handles ?? null;
     fittedHandleKey = handlesNow;
+    fittedHandles = handlesFit;
     renderHandleMarks();
     garmentName = kind === 'shirt' ? `shirt.${o.hem}-${o.neck}` : `${rawName.replace(/\.[^.]+$/, '')}.${natural ? 'fitted' : 'wrapped'}`;
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
@@ -2492,6 +2638,7 @@ async function makeGarment(kind: 'shirt' | 'wrap') {
     status(`Failed: ${(err as Error).message}`);
   } finally {
     garmentBusy = false;
+    refreshHandleRows();
     $<HTMLButtonElement>('make-shirt').disabled = false;
     $<HTMLButtonElement>('wrap-garment').disabled = !accessoryManifold;
   }
@@ -2502,6 +2649,8 @@ let garmentName = 'shirt';
 /** what the garment shown was made as, for saving it */
 let garmentKind: 'shirt' | 'wrap' | null = null;
 let garmentParts: IndexedMesh[] | null = null;
+/** the cut of a split garment: the painted mesh is both halves, and this says which half a face is in */
+let garmentSplit: SplitPlane | null = null;
 $('make-shirt').onclick = () => { makeGarment('shirt'); };
 $('wrap-garment').onclick = () => { makeGarment('wrap'); };
 
@@ -2619,6 +2768,15 @@ $('export-profile').onclick = () => download(character.files.profile, new TextEn
 /** A download in the browser; the Save dialog on the desktop. */
 function download(name: string, bytes: Uint8Array) {
   saveExport(name, bytes).catch((err) => status(`Could not save ${name}: ${(err as Error).message}`));
+}
+/** Several files, one after the other: on the desktop each has its own Save dialog, and the next opens when the one before is done. */
+function downloadAll(files: [string, Uint8Array][]) {
+  void (async () => {
+    for (const [i, [name, bytes]] of files.entries()) {
+      if (i) await new Promise((r) => setTimeout(r, 300));
+      await saveExport(name, bytes).catch((err) => status(`Could not save ${name}: ${(err as Error).message}`));
+    }
+  })();
 }
 
 
@@ -2873,7 +3031,7 @@ function restorePaint(bytes: Uint8Array): string {
 
 /** The view as it is, cropped square, without the magnet markers, rings or grid. */
 async function captureThumbnail(size = 512): Promise<Uint8Array> {
-  const hide = [markers, guides, grid, gizmo.getHelper(), pickMarker].filter((o): o is THREE.Object3D => !!o);
+  const hide = [markers, guides, cutGuide, grid, gizmo.getHelper(), pickMarker].filter((o): o is THREE.Object3D => !!o);
   const was = hide.map((o) => o.visible);
   for (const o of hide) o.visible = false;
   // the part fills the middle with a little of the goose round it, seen from where the view looks now
@@ -3098,6 +3256,8 @@ if (isDesktop()) document.documentElement.classList.add('desktop');
     return { min, max };
   },
   get moveMode() { return moveMode; },
+  /** whether the sheet that shows a split garment's cut is in the view */
+  get cutShown() { return cutGuide.visible; },
   /** the fitted (or prefitted, placed) part's box in the world, and the character's */
   get fittedBox() { if (!paint) return null; const b = new THREE.Box3().setFromObject(fittedObject!); return { min: b.min.toArray(), max: b.max.toArray() }; },
   get characterBox() { return characterBox?.box ?? null; },

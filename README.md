@@ -94,7 +94,10 @@ puts a handle on the garment where you click: drag its dot to slide that
 part of the fabric up, down or round the body (the fabric near it follows
 and both edges stay where they are), and switch on *Keep its shape* for a
 part that should lie on the body as it was made (a hood's lip, a pocket)
-while the stretch goes into the fabric round it. The collar is the neck's
+while the stretch goes into the fabric round it. The distance shows as you
+drag and nothing is fitted until you press *Apply*, so several handles can
+be set first; each handle's part goes where its own dot says whatever the
+others do, and a handle left where it is holds its part in place. The collar is the neck's
 by default (the garment goes on tilted, beak first); it can instead clear
 the head and beak either all round, which stretches the front, or with the
 room made behind the neck, which leaves the front as the model has it: the
@@ -109,7 +112,10 @@ where it will land and can be turned, shifted, cropped (a height band and
 the four sides) and lined up before fitting. Any garment can be split into
 two halves with small disc-magnet pockets along the seams, and a form-fit
 option (shirts, the wrap and the natural fit alike) lets the halves hug
-the chest and the tail. The
+the chest and the tail. The cut can be moved, turned and leaned for a
+garment that does not sit straight up and down; it shows in the view as a
+sheet while it is placed. The halves are two objects in the 3MF and one
+STL file each. The
 Magnet hole tab cuts a new hole where you click, open or embedded with the
 pause height reported, and exports the holed goose. The Paint tab (after
 a fit or a garment; with an accessory loaded but not fitted, opening it
@@ -310,6 +316,8 @@ node src/cli.ts natural --garment hoodie.3mf --handles "165,82,12,24,0,0" --out 
 node src/cli.ts natural --garment turtleneck.3mf --max-push 999 --collar back --collar-gap 4 --neck-height 30
 # form fit in two halves
 node src/cli.ts natural --garment turtleneck.3mf --max-push 999 --form-fit --split sides
+# front and back halves, the cut 6 mm further back, turned 10 degrees and its top leaned 12 degrees back
+node src/cli.ts natural --garment turtleneck.3mf --split front-back --split-move 6 --split-turn 10 --split-lean 12
 # the older wrap: stretch the garment over the body from hem to neck and hollow it
 node src/cli.ts wrap --garment sweater.stl --hem 46 --neck 108 --out sweater.fitted.stl
 # line it up first: turn it, shift its axis, keep a height band, crop its sides (left,right,front,back)
