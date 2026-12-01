@@ -10,8 +10,8 @@ import { historyPath, KIND_WORDS, libraryStore, matches, newId, parseTags, point
 export { matches, parseTags };
 
 export interface LibraryHost {
-  /** opens a saved build in the editor, or one of its earlier saves */
-  open(meta: BuildMeta, version?: BuildVersion): Promise<void>;
+  /** opens a saved build in the editor, or one of its earlier saves; `refit` puts it back on the original model, unfitted, to change and fit again */
+  open(meta: BuildMeta, version?: BuildVersion, refit?: boolean): Promise<void>;
   status(s: string): void;
   /** hands an export to the browser download or the desktop Save dialog */
   saveFile(name: string, bytes: Uint8Array): Promise<boolean>;
@@ -306,6 +306,9 @@ export class LibraryView {
         h('div', { class: 'row' }, h('label', { class: 'btn file-btn' }, thumbFile, 'Replace picture…')),
         h('div', { class: 'export', style: { marginTop: '12px' } },
           h('button', { type: 'button', id: 'lib-open', class: 'primary export-btn', onclick: () => void this.host.open(m) }, h('span', null, 'Open in editor'), h('small', null, 'Loads the model, its settings and its paint to keep working on it')),
+          h('button', { type: 'button', id: 'lib-refit', class: 'export-btn', disabled: !m.sourceName && m.kind !== 'garment', onclick: () => void this.host.open(m, undefined, true) },
+            h('span', null, 'Refit'),
+            h('small', null, m.kind === 'garment' ? 'Opens the garment\'s settings to change and make it again' : `Back to ${m.sourceName || 'the original model'} with its saved side, size, fill, plug, position and magnet, to change and fit again; the paint follows`)),
           h('button', { type: 'button', id: 'lib-export', class: 'export-btn', disabled: !exportable, onclick: () => void this.exportBuild(m) }, h('span', null, '3MF with colours'), h('small', null, exportable ? 'The fitted part as it was saved, without opening it' : 'Fit it in the editor and save again to export from here')))),
       h('section', { class: 'group-static' },
         h('label', null, 'Name', name),
@@ -324,7 +327,7 @@ export class LibraryView {
       h('section', { class: 'group-static', id: 'lib-history' },
         h('h2', { class: 'panel-title' }, 'History'),
         h('p', { class: 'small muted' }, history.length
-          ? `Every save over this build keeps the one before it, made from the same ${m.sourceName ? 'model' : 'start'} with that save's settings and paint. Open one to go back to it or change it from there; saving it then makes it the present version.`
+          ? `Every save over this build keeps the one before it, made from the same ${m.sourceName ? 'model' : 'start'} with that save's settings and paint. Open one to go back to it, or Refit it to change its settings and fit again; saving it then makes it the present version.`
           : 'Each time you save over this build, the save before it is kept here, so you can go back to it or change it from there. The model it was made from and every setting are kept with it.'),
         h('ol', { class: 'lib-versions' },
           h('li', { class: 'lib-version current' },
@@ -335,7 +338,9 @@ export class LibraryView {
             h('span', { class: 'lib-version-when' }, whenExactly(v.at)),
             h('span', { class: 'lib-version-what small muted' }, [v.point ? placeWords({ point: v.point, character: m.character }) : '', v.fitted ? `${(v.faces ?? 0).toLocaleString()} faces` : 'not fitted'].filter(Boolean).join(' · ')),
             swatches(v.colours),
-            h('button', { type: 'button', class: 'lib-version-open', id: i === 0 ? 'lib-version-latest' : undefined, onclick: () => void this.host.open(m, v) }, 'Open'))))),
+            h('span', { class: 'lib-version-open' },
+              h('button', { type: 'button', id: i === 0 ? 'lib-version-latest' : undefined, onclick: () => void this.host.open(m, v) }, 'Open'),
+              h('button', { type: 'button', class: 'lib-version-refit', title: 'From the original model with this save\'s settings, ready to change and fit again', onclick: () => void this.host.open(m, v, true) }, 'Refit')))))),
     );
   }
 

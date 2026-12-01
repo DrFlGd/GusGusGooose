@@ -121,6 +121,52 @@ const present = await areas();
 console.log('   present:', JSON.stringify(present));
 check(near(present[2], orange[2]) && !present[3], 'the present version is not the orange one');
 
+// 6. a model fitted on the head, painted and saved; Refit from the Library puts it back on the original model,
+// unfitted, with its settings; a new size and sink, then Fit: the paint follows; saving keeps the first fit in its history
+await page.click('.tabs button[data-tab="accessory"]');
+await page.click('#clear-model');
+await page.setInputFiles('#accessory-file', { name: 'block.stl', mimeType: 'application/octet-stream', buffer: boxStl(16, 12, 10) });
+await waitStatus(() => document.getElementById('status').textContent.includes('Place it'));
+await page.selectOption('#point', 'head');
+await waitStatus(() => document.getElementById('status').textContent.includes('Place it'));
+await page.fill('#sink-num', '1.5');
+await page.dispatchEvent('#sink-num', 'change');
+await page.click('#fit');
+await waitStatus(() => document.getElementById('fit-result').textContent.startsWith('Fitted'));
+await page.click('.tabs button[data-tab="paint"]');
+await page.evaluate(() => { document.querySelector('#palette .swatch:nth-child(4)').click(); });
+await page.click('#fill-all');
+const headRed = await areas();
+await save('Head block');
+await page.click('.tabs button[data-tab="library"]');
+await page.click('.lib-card:has-text("Head block")');
+await page.click('#lib-refit');
+await waitStatus(() => document.getElementById('status').textContent.startsWith('Head block is ready to refit'), 180000);
+const refit = await page.evaluate(() => ({ tab: document.querySelector('.tabs button.active').dataset.tab, point: document.getElementById('point').value, sink: document.getElementById('sink').value, fitted: !!window.__goose.paintAreas, fit: document.getElementById('fit-result').textContent }));
+console.log('6.', JSON.stringify(refit));
+check(refit.tab === 'accessory' && refit.point === 'head' && refit.sink === '1.5' && !refit.fitted, 'Refit did not open the original, unfitted, with its settings');
+await page.fill('#prep-scale', '1.25');
+await page.dispatchEvent('#prep-scale', 'change');
+await waitStatus(() => document.getElementById('status').textContent.includes('Place it'));
+await page.fill('#sink-num', '3');
+await page.dispatchEvent('#sink-num', 'change');
+await page.click('#fit');
+await waitStatus(() => document.getElementById('fit-result').textContent.startsWith('Fitted'));
+const refitted = await areas();
+console.log('   refitted:', await status(), JSON.stringify(headRed), '→', JSON.stringify(refitted));
+check((await status()).includes('followed the model'), 'the paint was not carried through the new prepare settings');
+const total = (a) => Object.values(a).reduce((x, y) => x + y, 0);
+check(refitted[3] > 0.9 * total(refitted), 'the refitted part is not still red');
+await page.screenshot({ path: join(out, 'refit-head.png') });
+await page.click('#save-library');
+await page.waitForSelector('#save-as-new');
+await page.click('#save-confirm');
+await waitStatus(() => document.getElementById('status').textContent.includes('previous save is kept in its history (1 version)'));
+await page.click('.tabs button[data-tab="library"]');
+await page.click('.lib-card:has-text("Head block")');
+await page.waitForSelector('.lib-version-refit');
+await page.screenshot({ path: join(out, 'refit-library.png') });
+
 if (errors.length) { console.log('console errors:', errors.join('\n')); throw new Error('console errors'); }
 console.log('prefitted smoke passed');
 await browser.close();

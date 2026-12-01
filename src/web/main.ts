@@ -559,6 +559,7 @@ function clearModel() {
   if (modelTags) { modelTags = null; setPalette(DEFAULT_PALETTE); }
   baseManifold = null;
   accessoryManifold = null;
+  accessoryPrep = null;
   updatePaintButton();
   accessoryMesh = null;
   garmentParts = null;
@@ -626,6 +627,7 @@ async function applyPrepare() {
     else if (puckMode === 'never') puckNote = '';
     $('puck-info').textContent = puckNote;
     accessoryManifold = prepared.solid;
+    accessoryPrep = { raw: rawModel, transform: prepared.transform };
     accessoryMesh = fromManifold(prepared.solid);
     const size = prepared.size.map((v) => v.toFixed(1)).join(' × ');
     const fill = prepared.fill ? ` Filled ${prepared.fill.volume.toFixed(0)} mm³, ${prepared.fill.depth.toFixed(1)} mm deep from a floor ${prepared.fill.floor.toFixed(1)} mm above the lowest point.` : '';
@@ -809,6 +811,7 @@ async function buildFlatNow() {
     if (serial !== flatSerial) return;
     flatResult = r;
     accessoryManifold = r.solid;
+    accessoryPrep = null; // a picture is built again, not moved: its paint follows only a change of placement
     accessoryMesh = fromManifold(r.solid);
     modelTags = { firstID: r.firstID, count: r.materials.length, fallback: 0 };
     setPalette([...r.materials, ...DEFAULT_PALETTE.slice(1).filter((d) => !r.materials.some((m) => m.color === d.color))]);
@@ -1185,9 +1188,12 @@ function pointHint() {
  * The paint of the last fit, kept when the accessory is moved, so the next
  * fit of the same accessory takes it over where the accessory now sits.
  */
-let carry: { paint: PaintState; frame: number[]; on: ManifoldT } | null = null;
+let carry: { paint: PaintState; frame: number[]; on: ManifoldT; prep: PrepFrame | null } | null = null;
+/** the loaded model a prepared accessory came from, and where prepare put it (the loaded model → the accessory's own frame) */
+interface PrepFrame { raw: ManifoldT; transform: number[] }
+let accessoryPrep: PrepFrame | null = null;
 /** the accessory that was fitted, and where its own frame sits in the world (placementMatrix of the fit) */
-let fittedFrame: { frame: number[]; on: ManifoldT } | null = null;
+let fittedFrame: { frame: number[]; on: ManifoldT; prep: PrepFrame | null } | null = null;
 
 function clearFitted() {
   if (paint && fitted && fittedFrame && paint.painted) carry = { paint, ...fittedFrame };
@@ -1305,10 +1311,25 @@ async function runFit(): Promise<boolean> {
         ]);
         updatePaintInfo();
         carried = ' The paint moved with it.';
+      } else if (carry.prep && accessoryPrep && carry.prep.raw === accessoryPrep.raw) {
+        // the same model prepared another way (turned, scaled, filled, plugged, a puck added or moved): the paint
+        // follows the model itself; what prepare added takes the colour nearest to it
+        status('Moving the paint onto the model as it is prepared now…');
+        await new Promise((r) => setTimeout(r, 20));
+        // a point of the new fit → the accessory's frame now → the loaded model → the accessory's frame then → the old fit
+        const m = new THREE.Matrix4().fromArray(carry.frame).multiply(new THREE.Matrix4().fromArray(carry.prep.transform))
+          .multiply(new THREE.Matrix4().fromArray(accessoryPrep.transform).invert()).multiply(new THREE.Matrix4().fromArray(frame).invert()).elements;
+        paint.transferFrom(carry.paint, (p) => [
+          m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
+          m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
+          m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14],
+        ]);
+        updatePaintInfo();
+        carried = ' The paint followed the model through the new prepare settings.';
       } else carried = ' The accessory itself changed since it was painted, so paint added to it was not carried over.';
     }
     carry = null;
-    fittedFrame = { frame, on: accessoryManifold };
+    fittedFrame = { frame, on: accessoryManifold, prep: accessoryPrep };
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
     if (activePoint === PREFITTED) $('fit-result').textContent = `Placed as it is beside the ${character.word}: ${fitted.volumeAfter.toFixed(0)} mm³, ${fitted.bodies} bod${fitted.bodies === 1 ? 'y' : 'ies'}. Paint it on the Paint tab, or save it to the library.`;
     else $('fit-result').textContent = `Fitted in ${secs} s: ${fitted.volumeBefore.toFixed(0)} → ${fitted.volumeAfter.toFixed(0)} mm³, ${fitted.bodies} body.` + (fittedBand ? ' The band is a separate part: Export gives both.' : '') + (fitted.warnings.length ? ` Warnings: ${fitted.warnings.join('; ')}` : '');
@@ -2533,7 +2554,7 @@ let opening = false;
  * model, refitted with that save's settings). Saving it then makes that the
  * build's present state, with the one before it kept in the history.
  */
-async function openBuild(meta: BuildMeta, version?: BuildVersion) {
+async function openBuild(meta: BuildMeta, version?: BuildVersion, refit = false) {
   if (opening || fitting) return;
   opening = true;
   const store = libraryStore();
@@ -2572,9 +2593,18 @@ async function openBuild(meta: BuildMeta, version?: BuildVersion) {
     camera.position.fromArray(st.camera.position);
     controls.update();
     idMap = null;
-    setTab(st.tab === 'paint' && paint ? 'paint' : st.garment ? 'clothing' : st.tab === 'hole' ? 'hole' : 'accessory');
+    setTab(refit ? (st.garment ? 'clothing' : 'accessory') : st.tab === 'paint' && paint ? 'paint' : st.garment ? 'clothing' : st.tab === 'hole' ? 'hole' : 'accessory');
     currentBuild = meta;
     updateLibraryButtons();
+    if (refit && !st.garment) {
+      // back to the original model, placed with the saved settings and ready to change: the fitted part goes, its paint
+      // is held to go onto the next fit (whether the placement, the magnet, or the prepare settings change)
+      clearFitted();
+      updatePreview();
+      status(`${meta.name} is ready to refit from ${meta.sourceName || 'its original'} with its saved settings.${note} Change the side, size, fill or plug, the position, sink, spin or magnet, then Fit; the paint follows. Save to library keeps the earlier fit in its history.`);
+      return;
+    }
+    if (refit) { status(`${meta.name}: change the garment's settings here and make it again.${note} Save to library keeps the earlier one in its history.`); return; }
     status(version
       ? `Opened ${meta.name} as it was saved ${new Date(version.at).toLocaleString()}.${note} Save to library makes this its present version; the present one stays in the history.`
       : `Opened ${meta.name}.${note} Save to library keeps your changes.`);

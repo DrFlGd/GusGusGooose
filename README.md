@@ -41,6 +41,13 @@ with its own settings and paint, to go back to it or change it from there, and
 saving it makes it the present version. *Save as new* and *Duplicate* make a
 variant that names the build it came from.
 
+*Refit* (in the Library, for the build or any version in its history) opens
+the original model with every saved setting (side, size, fill, plug, position,
+sink, spin, magnet and pocket) on the Accessory tab, unfitted, to change and
+fit again. The paint follows: through a change of placement, and through a
+change of the prepare settings too, since prepare records where each point of
+the loaded model went (`Prepared.transform`).
+
 A finished accessory that is already fitted (here or elsewhere) goes in the
 **Prefitted** position: it stands on the plate beside the character as it is,
 solid with its colours straight away, with no carving, pocket or Fit. Spin and
