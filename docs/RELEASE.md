@@ -1,6 +1,12 @@
-Gus Gus Goose 0.4.1: a fix for the slide-in goose's head channel.
+Gus Gus Goose 0.5.0: downloaded clothing keeps its shape, and you can pull the fabric by hand.
 
-**Thicker face beside the beak.** On a printed goose the head magnet's channel showed through the white face just above the beak, on both sides. The channel's square upper corners left only 0.2 to 0.4 mm of plastic there. The channel and its white key now follow the magnet's own rounded outline, with a flat top so the key still prints lying flat, and the opening sits 0.26 mm toward the goose's left to even out the sides. The wall behind the opening is now about 1.1 mm at 2 mm in and 1.5 mm at 4 mm in, more than double what it was. The tongue on the key and the beak's pocket for it are unchanged. Rebuild the slide-in goose from the Goose tab and reprint the body and the head key.
+**The natural fit.** A garment loaded on the Clothing tab (a pen-pot hoodie, shirt or jacket) is now fitted without reshaping it. It is scaled by one factor, stood upright with its collar round the neck, and hollowed so it drops on. Its wall moves only where the goose needs the room, by 4 mm at most. Sleeves, pockets and folds stay as their designer made them.
+
+**Back open or covered.** Where the goose's back and tail need more room than that, the new *Back* setting either opens the wall with a rounded outline so they come through (the default), or carries the wall out over them so the garment stays closed.
+
+**Grab a part.** Press *Grab a part*, click the garment, and drag the handle's dot to slide that part of the fabric up, down or round the body. The fabric near it follows, and the fit runs again when you let go. *Keep its shape* on a handle lays a feature such as a pocket or a hood's lip on the body as it was made. Handles are saved with the build.
+
+**The old wrap is still there.** Choose it under *Fit*. Builds saved before this version open with the wrap they were made with.
 
 **Portable, no installer.** Download the file for your system, unzip it where you want the app to live, and run it. Saved builds go in `Gus Gus Goose Library` next to the app; Settings (the gear) can move the library.
 

@@ -60,12 +60,24 @@ place it on a point with sink, spin and slide controls, Fit with one click
 and export. The Clothing tab makes a shirt, sweater or coat that follows the
 body between a hem and a neck height and slips on over the head (no
 magnets), with a V, scoop or crew neckline, a collar, ribbed or quilted
-fabric, buttons, a placket, a hem band and stripes; or it wraps a
-downloaded garment (pen-pot shirts and jackets work well) over the body,
-keeping its collar in proportion, and hollows it. The garment's axis leans
-so the collar is centred on the neck. For a wrap, the loaded model is shown
+fabric, buttons, a placket, a hem band and stripes; or it fits a
+downloaded garment (pen-pot shirts and jackets work well) to the body.
+The natural fit, the default, keeps the model's own shape: it is scaled
+by one factor, stood upright with its collar on the neck, and hollowed so
+it drops on; its wall is eased outward only where the goose needs the
+room, by a few millimetres at most, and past that either opened so the
+back and tail come through (*back open*) or carried out over them (*cover
+the back and tail*). A long plain stretch (a shirt's torso) can be
+shortened without touching the collar, sleeves and hem. *Grab a part*
+puts a handle on the garment where you click: drag its dot to slide that
+part of the fabric up, down or round the body (the fabric near it follows
+and both edges stay where they are), and switch on *Keep its shape* for a
+part that should lie on the body as it was made (a hood's lip, a pocket)
+while the stretch goes into the fabric round it. The older wrap,
+which re-seats the whole model on the body and leans it to the neck, is
+still there as the other choice. Either way the loaded model is shown
 where it will land and can be turned, shifted, cropped (a height band and
-the four sides) and lined up before wrapping. Either kind can be split into
+the four sides) and lined up before fitting. Any garment can be split into
 two halves with small disc-magnet pockets along the seams, and a form-fit
 option lets the halves hug the chest and the tail. The
 Magnet hole tab cuts a new hole where you click, open or embedded with the
@@ -122,7 +134,10 @@ build an SVG picture on the head and a wing and move its mount, check each
 position keeps its own placement, switch the mount layouts, prepare a PNG
 in the Prepare image dialog, puck a sword under and behind, fit a bow on
 the neck band, cut a hole; screenshots in `smoke-out/`); it needs
-Playwright with Chromium available.
+Playwright with Chromium available. `npm run smoke:natural` does the same
+for the natural clothing fit (back open, back covered, grab handles,
+split, a set size, the wrap, saved and opened again, and a build from
+before it).
 
 On the Accessory tab, a hollow model (a hat open underneath) can be filled
 before the fit: the fill finds the cavity the walls enclose above the magnet
@@ -254,7 +269,14 @@ node src/cli.ts hole --model goose/goose.holed.stl --at 140,78,170 --name beak -
 
 # 3. clothing: a shell that follows the body from hem to neck (tilt-on collar, or --collar drop)
 node src/cli.ts shirt --hem 46 --neck 108 --thickness 1.6 --clearance 0.4 --out shirt.stl
-# or stretch a downloaded garment (hem at its bottom) over the body and hollow it
+# or fit a downloaded garment (hem at its bottom) keeping its shape: one scale, upright, collar on the neck, hollowed to drop on;
+# the wall is eased out at most --max-push mm where the goose needs room and opened past that (leave --max-push out to cover the tail)
+node src/cli.ts natural --garment hoodie.3mf --max-push 4 --out hoodie.natural.stl
+# set the size and where it sits, shorten a plain band of its height (from,to in mm up the model, to a fraction), split it in two
+node src/cli.ts natural --garment polo.3mf --bottom 40 --top 124 --plain 14,86,0.2 --max-push 4 --split sides
+# slide a part of the fabric: angle from the front (180 = the back), height on the goose, patch size, mm up, mm round, 1 to keep its shape
+node src/cli.ts natural --garment hoodie.3mf --handles "165,82,12,24,0,0" --out hoodie.natural.stl
+# the older wrap: stretch the garment over the body from hem to neck and hollow it
 node src/cli.ts wrap --garment sweater.stl --hem 46 --neck 108 --out sweater.fitted.stl
 # line it up first: turn it, shift its axis, keep a height band, crop its sides (left,right,front,back)
 node src/cli.ts wrap --garment jacket.3mf --turn 10 --shift 0,-2 --band 5,60 --crop 0,0,0,8 --keep-top 25
@@ -298,12 +320,13 @@ guess is wrong, and add `"polarityOut": "N"` or `"S"` per point once known.
 - `src/neck.ts` the press-fit neck band and the fit of an accessory on it
 - `src/vendor/` image tracing (k-means colours, marching squares) and SVG parsing from Print Factory (MIT)
 - `src/clothing.ts` body profile, contour shirt and garment wrap
+- `src/natural-fit.ts` the natural fit of a downloaded garment (scale, carve, ease out or open)
 - `src/goose-colors.ts` the goose's per-face filament colours
 - `src/fit.ts` the fitting pipeline on [Manifold](https://github.com/elalish/manifold)
-- `src/cli.ts` `detect`, `fit`, `hole`, `shirt` and `wrap` commands
+- `src/cli.ts` `detect`, `fit`, `hole`, `shirt`, `natural` and `wrap` commands
 - `src/web/` the browser app (three.js viewer, panel, same pipeline in Manifold WASM); `library-store.ts` and `library-view.ts` the library, `src/part-file.ts` a saved part with its paint
 - `src-tauri/` the desktop shell: the library's file commands and the Save dialog for exports
-- `scripts/smoke.mjs` headless Playwright run of the built app; `scripts/library-smoke.mjs` the same for the library
+- `scripts/smoke.mjs` headless Playwright run of the built app; `scripts/library-smoke.mjs` the same for the library, `scripts/natural-smoke.mjs` for the natural clothing fit
 - `test/` end-to-end test on a synthetic goose (sphere with four voids)
 - `goose/` the bundled goose model and its fit profile, and the otter's and the bear's (`otter.stl`, `otter-colors.json`, `otter-profile.json`, and the same for `bear`)
 - `characters/otter/otter-source.stl` Jerred's otter model, the source of `npm run build-otter`; `characters/bear/bear-source.stl` his "Bear V1", simplified to 0.02 mm, the source of `npm run build-bear`

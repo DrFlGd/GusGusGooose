@@ -7,6 +7,7 @@
 //   node src/cli.ts shirt [--hem 46] [--neck 108] [--thickness 1.6] [--clearance 0.4] [--collar tilt|drop] [--collar-gap 1]
 //                         [--neckline v|scoop|crew --neckline-depth 14 --neckline-width 45] [--collar-height 0] [--fabric plain|ribbed|puffer --fabric-depth 0.4 --fabric-pitch 48]
 //                         [--buttons 0 --button-dia 3 --placket] [--hem-band 0] [--stripes 0] [--out shirt.stl]
+//   node src/cli.ts natural --garment hoodie.3mf [--size 0.9] [--bottom 40 --top 124] [--turn 0] [--back 0 --left 0] [--max-push 4] [--min-wall 1.2] [--clearance 0.4] [--plain from,to,factor] [--band 10,60] [--crop left,right,front,back] [--shift 2,-1] [--smooth-model 3] [--collar tilt|drop] [--split sides|front-back] [--handles "angle,height,size,up,around,keep;…"] [--blur 5] [--out hoodie.natural.stl]
 //   node src/cli.ts wrap --garment sweater.3mf [--mode auto|shell|solid] [--keep-top 30] [--floor auto|0] [--turn 15] [--shift 2,-1] [--band 10,60] [--crop left,right,front,back] [--liner 1.2] [--smooth-model 3] [--no-repair --voxel 0.6] [--neck-spread 4 --neck-spread-height 15] [--axis-to-neck 1] [--split sides|front-back --form-fit --split-magnets 3 --split-magnet-dia 3 --split-magnet-thick 1] [--hem 46 --neck 108 ...] [--out sweater.fitted.stl]
 //
 // `detect` finds the magnet voids in the goose and writes the fit profile.
@@ -15,6 +16,8 @@
 // the point to the profile.
 // `shirt` builds a garment shell that follows the body between hem and neck.
 // `wrap` stretches a downloaded garment over the body and hollows it.
+// `natural` (prototype) keeps a downloaded garment's shape: scaled, stood on
+// the body, hollowed, and pushed out or opened only where the goose needs room.
 
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { readStl, writeStl } from './stl-node.ts';
@@ -23,6 +26,7 @@ import { addMagnetHole } from './hole.ts';
 import { fromManifold } from './fit.ts';
 import { DEFAULT_PROFILE, fitAccessory, toManifold, type FitProfile } from './fit.ts';
 import { contourGarment, wrapGarment, DEFAULT_GARMENT, type GarmentOptions } from './clothing.ts';
+import { naturalFit } from './natural-fit.ts';
 import type { Manifold as ManifoldT } from 'manifold-3d';
 import { loadModel } from './load-model.ts';
 import { prepareAccessory, type Side } from './prepare.ts';
@@ -187,10 +191,38 @@ async function wrap() {
   console.log(`written to ${out}`);
 }
 
+async function natural() {
+  const garmentPath = arg('garment');
+  if (!garmentPath) throw new Error('--garment <file> is required');
+  const goose = await toManifold(readStl(arg('goose', GOOSE)!));
+  const loaded = await loadModel(garmentPath, readFileSync(garmentPath), { repair: !process.argv.includes('--no-repair'), voxel: arg('voxel') === undefined ? undefined : Number(arg('voxel')) });
+  const prepared = await prepareAccessory(loaded.solid, { down: (arg('down', '-z') as Side), scale: 1, centre: 'bbox' });
+  const num = (name: string) => (arg(name) === undefined ? undefined : Number(arg(name)));
+  const plain = arg('plain')?.split(',').map(Number);
+  const t0 = performance.now();
+  const r = await naturalFit(prepared.solid, goose, {
+    size: num('size'), bottom: num('bottom'), top: num('top'), turn: num('turn'), back: num('back'), left: num('left'), minWall: num('min-wall'), clearance: num('clearance'),
+    maxPush: num('max-push'), blur: num('blur'), plain: plain ? { from: plain[0], to: plain[1], factor: plain[2] } : undefined,
+    garmentBand: arg('band')?.split(',').map(Number) as [number, number] | undefined, floor: arg('floor') === undefined ? 'auto' : Number(arg('floor')),
+    garmentCrop: arg('crop')?.split(',').map(Number) as [number, number, number, number] | undefined, garmentShift: arg('shift')?.split(',').map(Number) as [number, number] | undefined,
+    smoothModel: num('smooth-model'), collar: arg('collar') as 'tilt' | 'drop' | undefined, split: arg('split') as GarmentOptions['split'],
+    splitMagnets: num('split-magnets'), splitMagnetDiameter: num('split-magnet-dia'), splitMagnetThickness: num('split-magnet-thick'),
+    // --handles angle,height,size,up,around,keep;… (angle in degrees from the front, 180 = the back; keep is 1 or 0)
+    handles: arg('handles')?.split(';').map((h) => h.split(',').map(Number)).map(([angle, z, size, up, around, keep]) => ({ angle, z, size, up: up || 0, around: around || 0, keep: !!keep })),
+  });
+  const out = arg('out', garmentPath.replace(/\.(stl|obj|3mf)$/i, '') + '.natural.stl')!;
+  writeStl(out, r.mesh);
+  writeParts(out, r.parts);
+  console.log(`fitted ${garmentPath} to the goose keeping its shape: ${r.solid.volume().toFixed(0)} mm³ in ${((performance.now() - t0) / 1000).toFixed(1)} s`);
+  for (const n of r.notes) console.log(`  ${n}`);
+  if (r.handles) console.log(`  handles at ${r.handles.map((h) => (h ? h.map((v) => v.toFixed(1)).join(',') : 'off the model')).join(' ; ')}`);
+  console.log(`written to ${out}`);
+}
+
 const cmd = process.argv[2];
-const run = cmd === 'detect' ? detect : cmd === 'fit' ? fit : cmd === 'hole' ? hole : cmd === 'shirt' ? shirt : cmd === 'wrap' ? wrap : null;
+const run = cmd === 'natural' ? natural : cmd === 'detect' ? detect : cmd === 'fit' ? fit : cmd === 'hole' ? hole : cmd === 'shirt' ? shirt : cmd === 'wrap' ? wrap : null;
 if (!run) {
-  console.error('commands: detect, fit, hole, shirt, wrap');
+  console.error('commands: detect, fit, hole, shirt, wrap, natural');
   process.exit(2);
 }
 run().catch((e) => { console.error(e.message ?? e); process.exit(1); });

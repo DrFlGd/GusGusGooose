@@ -180,6 +180,65 @@ steps the wall along its outline (Jerred, 2026-11-03 04:05). A *neck
 spread* opens the collar out from the neck and chest by a set amount,
 blended in over the top of the garment, for shirts and wraps alike.
 
+**The natural fit (Jerred, 2026-12-01).** The wrap moves every vertex of
+the model: it scales width and height apart (a hoodie x0.92 by x0.61),
+leans it 29 degrees to the neck and re-seats it on the body's radius for
+each angle and height, which is 30 mm at the chest and 80 mm at the tail.
+Sleeves, pockets and folds are stretched with it, and the radii read from
+tables show as bands. The natural fit (`src/natural-fit.ts`) keeps the
+model as its designer made it and changes only what the goose needs:
+
+1. Place. One scale for all three axes, upright, its axis through the
+   centre of the neck, its front to the goose's front, its bottom edge at
+   a set height (40 mm) and the largest size that keeps its top under
+   another (124 mm), or a size typed in. A plain band of its height can be
+   squeezed (a shirt's torso), with eased ends, so the rest keeps its
+   proportions.
+2. Carve. The drop-on shape of the body about that axis (every section
+   swept down, plus the clearance) is cut out of the model, so it slides
+   on from above.
+3. Ease out. Where that shape plus the least wall passes the model's own
+   outside, the wall is moved outward along its radius by just the
+   shortfall, blurred over about 5 mm so nothing steps, and read with a
+   cubic spline. On the sample garments this touches about a third of the
+   surface; the front, the sleeves and the collar do not move.
+4. Open. Past a limit (4 mm by default) the wall is cut away instead, with
+   a rounded outline, so the back and tail come through: *back open*. With
+   no limit the wall is carried out over the tail: *cover the back and
+   tail*, which keeps the garment closed but stretches the back.
+
+Grab handles (Jerred, 2026-12-01: "grab an area and slide it up or down
+the goose model, like literally pulling the fabric around the model", and
+"click a section to keep more or less in place and stretch areas more
+around it"). A handle is a place on the garment as it stands before
+fitting (angle from the front, height, patch size) with two things it can
+do:
+
+- Pull. Before anything is measured, the patch is slid in angle and
+  height by the set millimetres; the fabric round it follows with a
+  smooth falloff that is wider for a longer pull, the side it moves toward
+  bunches up without folding, and the top and bottom edges stay. The carve
+  and ease then run on the moved model, so the fit holds.
+- Keep its shape. After the ease, the patch is put back in the shape it
+  had and laid on the body as one rigid piece (the rotation between the
+  planes through it before and after), blended into the wall round it; the
+  moved model is then measured again and eased where the wall came out
+  short. It is off by default: on plain stretched fabric it shows as a
+  slight island, so it is for features (a hood's lip, a pocket, a badge).
+
+In the app a handle is made with *Grab a part* and a click, its dot is
+dragged over the garment to set the pull, and the fit runs again on
+release. Handles are saved with the build. Not done: the fabric does not
+move live under the pointer, and handles belong to the natural fit only.
+
+The model's colours ride through as they do in the wrap, the halves split
+the same way, and the ghost shows the placement before fitting. A build
+saved before this opens with the wrap it was made with. The collar hole is
+the neck's, so the garment goes on tilted, beak first, as shirts do; the
+*drop* collar or split halves avoid that. The same three steps along
+another direction are the plan for other clothing: forward for aprons and
+masks, none for shoes.
+
 **Split halves (Jerred, 2026-11-03).** Any garment can be cut in two along
 a plane through the leaned axis, left/right or front/back, with disc-magnet
 pockets (3 x 1 mm by default, 0.3 mm of play) facing each other across each

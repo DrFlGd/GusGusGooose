@@ -297,3 +297,8 @@ button.danger:hover:not(:disabled) { border-color: var(--err); }
 .settings label.check span { font-size: 13px; }
 /* a dialog without a set height sizes to its body (WebKit collapses a flex: 1 body to nothing there) */
 .dialog:not(.wide) .dialog-body { flex: 0 1 auto; }
+
+/* a grabbed part of a loaded garment: its size, its slide and whether it keeps its shape */
+.handle-row { margin: 10px 0 0; padding: 2px 10px 10px; border: 1px solid var(--line); border-radius: var(--radius); }
+.handle-row.active { border-color: var(--accent); }
+.handle-row label.check { margin-top: 8px; font-size: 13px; }
