@@ -1359,8 +1359,12 @@ async function runFit(): Promise<boolean> {
   status('Fitting…');
   if (tab === 'paint') $('paint-info').textContent = 'Fitting the accessory where it is now…';
   $<HTMLButtonElement>('fit').disabled = true;
+  const startedAt = activePoint, startedOn = accessoryManifold;
   await new Promise((r) => setTimeout(r, 20)); // let the status paint
   try {
+    // the position or the model changed while the status painted (a finished part's own placing, started just
+    // before another position was chosen): that fit was not asked for there
+    if (activePoint !== startedAt || accessoryManifold !== startedOn) return false;
     profile.clearance = Number($<HTMLInputElement>('clearance').value);
     const t0 = performance.now();
     let frame: number[];
@@ -2245,16 +2249,26 @@ function renderHandleList() {
 /** After a handle is added, changed or removed: keep it, show it, and fit again when a fitted garment is showing. */
 let refitTimer = 0;
 function handlesChanged(list: PanelHandle[], rebuild = false) {
+  const before = readHandles(), old = handleMarks;
   writeHandles(list);
-  handleMarks = null;
+  // when the fit shown still stands (nothing that pulls or holds changed), its marks stay with their handles
+  const stands = !!handleTarget()?.fitted && handleKey(list) === fittedHandleKey;
+  handleMarks = stands ? list.map((h) => { const k = before.findIndex((b) => b.angle === h.angle && b.z === h.z); return k >= 0 ? old?.[k] ?? null : null; }) : null;
   if (rebuild) renderHandleList();
   else for (const [n, el] of [...$('nat-handle-list').children].entries()) el.classList.toggle('active', n === activeHandle);
   renderHandleMarks();
   clearTimeout(refitTimer);
   if (!handleTarget()?.fitted) return;
-  const again = () => { if (garmentBusy) refitTimer = window.setTimeout(again, 300); else if (handleTarget()?.fitted) void makeGarment('wrap'); };
+  // a handle that neither pulls nor holds changes nothing: the garment shown already is the fit
+  if (handleKey(list) === fittedHandleKey) return;
+  // not while a fit runs or a dot is being dragged: the garment under the cursor would be replaced
+  const again = () => { if (garmentBusy || handleDrag) refitTimer = window.setTimeout(again, 300); else if (handleTarget()?.fitted) void makeGarment('wrap'); };
   refitTimer = window.setTimeout(again, 350);
 }
+/** What the handles do to a fit, as text: the ones that pull or hold. */
+const handleKey = (list: PanelHandle[]) => JSON.stringify(list.filter((h) => h.up || h.around || h.keep).map((h) => [h.angle, h.z, h.size, h.up ?? 0, h.around ?? 0, !!h.keep]));
+/** The handles the garment shown was fitted with. */
+let fittedHandleKey = '[]';
 $('nat-grab').onclick = () => {
   if (!accessoryManifold) { status('Load a model first: a handle takes hold of a part of it.'); return; }
   if (!grabMode && !handleTarget()) { status('Fit the loaded model first, then grab a part of it.'); return; }
@@ -2285,6 +2299,8 @@ function grabAt(e: PointerEvent) {
   activeHandle = list.length - 1;
   setGrabMode(false);
   handlesChanged(list, true);
+  // on a fitted garment the dot sits where it was clicked (the handle's own place is on the model before fitting)
+  if (target.fitted && handleMarks) { handleMarks[list.length - 1] = [hit.point.x, hit.point.y, hit.point.z]; renderHandleMarks(); }
   status(`Handle ${list.length} is on. Drag its dot to slide that part of the fabric, or switch on Keep its shape on the left.`);
 }
 // dragging a handle's dot over the garment slides its part to where the dot is let go: up and down by its height, round the
@@ -2409,6 +2425,7 @@ async function makeGarment(kind: 'shirt' | 'wrap') {
   await new Promise((r) => setTimeout(r, 20));
   try {
     const t0 = performance.now();
+    const handlesNow = natural ? handleKey(readHandles()) : '[]';
     const fit = natural ? await naturalFit(accessoryManifold!, gooseManifold, naturalOptions()) : null;
     const g = fit ? { ...fit, warnings: fit.notes } : kind === 'shirt' ? await contourGarment(gooseManifold, o) : await wrapGarment(accessoryManifold!, gooseManifold, o);
     clearFitted();
@@ -2416,6 +2433,7 @@ async function makeGarment(kind: 'shirt' | 'wrap') {
     garmentParts = g.parts && g.parts.length > 1 ? g.parts.map((p) => fromManifold(p)) : null;
     garmentKind = kind;
     handleMarks = fit?.handles ?? null;
+    fittedHandleKey = handlesNow;
     renderHandleMarks();
     garmentName = kind === 'shirt' ? `shirt.${o.hem}-${o.neck}` : `${rawName.replace(/\.[^.]+$/, '')}.${natural ? 'fitted' : 'wrapped'}`;
     const secs = ((performance.now() - t0) / 1000).toFixed(1);

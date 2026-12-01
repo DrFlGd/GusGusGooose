@@ -89,7 +89,10 @@ check(!covered.includes('opened'), 'the covered back was opened');
 await page.screenshot({ path: join(out, 'natural-3-back-covered.png') });
 
 // 3b. a handle: grabbed on the covered garment it keeps that part in its own shape; its row slides it, and so does dragging its dot
-const resultHas = (text) => page.waitForFunction((t) => document.getElementById('cloth-result').textContent.includes(t) && !document.getElementById('wrap-garment').disabled, text, { timeout: 120000 });
+const resultHas = async (text) => {
+  try { await page.waitForFunction((t) => document.getElementById('cloth-result').textContent.includes(t) && !document.getElementById('wrap-garment').disabled, text, { timeout: 120000 }); }
+  catch (e) { console.log(`waited for "${text}" | status: ${await page.locator('#status').textContent()} | result: ${await page.locator('#cloth-result').textContent()} | handles: ${await page.inputValue('#nat-handles')} | errors: ${errors.join(' ; ')}`); throw e; }
+};
 await page.click('#view-side');
 await page.waitForTimeout(600);
 await page.click('#nat-grab');
