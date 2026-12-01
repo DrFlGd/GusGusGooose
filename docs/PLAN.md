@@ -180,6 +180,41 @@ steps the wall along its outline (Jerred, 2026-11-03 04:05). A *neck
 spread* opens the collar out from the neck and chest by a set amount,
 blended in over the top of the garment, for shirts and wraps alike.
 
+**The natural fit (Jerred, 2026-12-01).** The wrap moves every vertex of
+the model: it scales width and height apart (a hoodie x0.92 by x0.61),
+leans it 29 degrees to the neck and re-seats it on the body's radius for
+each angle and height, which is 30 mm at the chest and 80 mm at the tail.
+Sleeves, pockets and folds are stretched with it, and the radii read from
+tables show as bands. The natural fit (`src/natural-fit.ts`) keeps the
+model as its designer made it and changes only what the goose needs:
+
+1. Place. One scale for all three axes, upright, its axis through the
+   centre of the neck, its front to the goose's front, its bottom edge at
+   a set height (40 mm) and the largest size that keeps its top under
+   another (124 mm), or a size typed in. A plain band of its height can be
+   squeezed (a shirt's torso), with eased ends, so the rest keeps its
+   proportions.
+2. Carve. The drop-on shape of the body about that axis (every section
+   swept down, plus the clearance) is cut out of the model, so it slides
+   on from above.
+3. Ease out. Where that shape plus the least wall passes the model's own
+   outside, the wall is moved outward along its radius by just the
+   shortfall, blurred over about 5 mm so nothing steps, and read with a
+   cubic spline. On the sample garments this touches about a third of the
+   surface; the front, the sleeves and the collar do not move.
+4. Open. Past a limit (4 mm by default) the wall is cut away instead, with
+   a rounded outline, so the back and tail come through: *back open*. With
+   no limit the wall is carried out over the tail: *cover the back and
+   tail*, which keeps the garment closed but stretches the back.
+
+The model's colours ride through as they do in the wrap, the halves split
+the same way, and the ghost shows the placement before fitting. A build
+saved before this opens with the wrap it was made with. The collar hole is
+the neck's, so the garment goes on tilted, beak first, as shirts do; the
+*drop* collar or split halves avoid that. The same three steps along
+another direction are the plan for other clothing: forward for aprons and
+masks, none for shoes.
+
 **Split halves (Jerred, 2026-11-03).** Any garment can be cut in two along
 a plane through the leaned axis, left/right or front/back, with disc-magnet
 pockets (3 x 1 mm by default, 0.3 mm of play) facing each other across each

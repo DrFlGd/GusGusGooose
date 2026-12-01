@@ -1,4 +1,5 @@
-// A natural clothing fit (prototype, CLI only: `node src/cli.ts natural`).
+// A natural clothing fit: the default for a loaded model on the Clothing tab,
+// and `node src/cli.ts natural`.
 //
 // `wrapGarment` re-seats every vertex of the model on the goose: it squashes
 // the model's height to the hem-to-neck span, shears it along the neck's
@@ -24,7 +25,7 @@ import type { Manifold as ManifoldT } from 'manifold-3d';
 import { contours } from 'd3-contour';
 import type { IndexedMesh } from './stl.ts';
 import { fromManifold, fromManifoldTagged, manifold, toManifold, toManifoldTagged } from './fit.ts';
-import { bodyProfile, sweepDown, envelopeProfile, smoothProfile, maxProfile, offsetProfile, clipProfile, loftSolid, trimGarment, cavityProfile, radialExtents, DEFAULT_GARMENT, type BodyProfile, type WrapOptions } from './clothing.ts';
+import { bodyProfile, sweepDown, envelopeProfile, smoothProfile, maxProfile, offsetProfile, clipProfile, loftSolid, trimGarment, cavityProfile, radialExtents, smoothMesh, splitGarment, DEFAULT_GARMENT, type BodyProfile, type GarmentOptions, type WrapOptions } from './clothing.ts';
 
 export interface NaturalOptions {
   /** uniform scale of the model; default: so that it reaches from `bottom` to `top` */
@@ -49,7 +50,25 @@ export interface NaturalOptions {
   /** reach of the smoothing of the push, mm */
   blur?: number;
   floor?: WrapOptions['floor'];
+  /** the band of the model that is used, mm above its bottom; the rest is cut away */
   garmentBand?: [number, number];
+  /** mm cut off the model's sides in its own frame: [left, right, front, back] */
+  garmentCrop?: [number, number, number, number];
+  /** where the model's axis is, mm from the centre of its bounding box */
+  garmentShift?: [number, number];
+  /** passes of mesh smoothing on the model first (0 = none) */
+  smoothModel?: number;
+  /**
+   * 'tilt' (default): the collar is cut for the neck, so the garment goes on tilted, beak first. 'drop': the head
+   * and beak are cut out all the way down, so it drops straight on; where they pass the model's front the wall is
+   * pushed out or opened like anywhere else.
+   */
+  collar?: 'tilt' | 'drop';
+  /** cut the fitted garment in two with magnet pockets in the seams (see splitGarment) */
+  split?: GarmentOptions['split'];
+  splitMagnets?: number;
+  splitMagnetDiameter?: number;
+  splitMagnetThickness?: number;
   /** the model's material runs (from loadModel), carried through into result.faceMaterial */
   tags?: { firstID: number; count: number; fallback?: number };
 }
@@ -65,6 +84,8 @@ export interface NaturalResult {
   /** the largest push the goose asked for, mm, and the wall opened where it comes through, mm² */
   mostNeeded: number;
   opened: number;
+  /** the halves when the garment is split; `solid` and `mesh` are both together */
+  parts?: ManifoldT[];
   notes: string[];
 }
 
@@ -103,15 +124,55 @@ function bspline(g: Float32Array, K: number, N: number, kf: number, af: number):
   return sum;
 }
 
-/** The centre of the neck just above the body: the biggest section 4 mm over the default neck height. */
-function neckCentre(goose: ManifoldT): [number, number] {
+/** The centre of the neck just above the body (the biggest section 4 mm over the default neck height) and the goose's front, kept per goose. */
+const standCache = new WeakMap<ManifoldT, { front: number; nx: number; ny: number }>();
+function standOf(goose: ManifoldT) {
+  let st = standCache.get(goose);
+  if (st) return st;
   let best = { x: 0, y: 0, a: 0 };
   for (const poly of goose.slice(DEFAULT_GARMENT.neck + 4).toPolygons() as [number, number][][]) {
     let a = 0, x = 0, y = 0;
     for (let i = 0; i < poly.length; i++) { const [x0, y0] = poly[i], [x1, y1] = poly[(i + 1) % poly.length], c = x0 * y1 - x1 * y0; a += c; x += (x0 + x1) * c; y += (y0 + y1) * c; }
     if (Math.abs(a / 2) > best.a) best = { x: x / (3 * a), y: y / (3 * a), a: Math.abs(a / 2) };
   }
-  return [best.x, best.y];
+  st = { front: cavityProfile(goose, { ...DEFAULT_GARMENT, axisToNeck: 0 }).front, nx: best.x, ny: best.y };
+  standCache.set(goose, st);
+  return st;
+}
+
+/** Where the model stands and how big: everything `naturalFit` decides before it touches the mesh. */
+function placement(garment: ManifoldT, goose: ManifoldT, opts: NaturalOptions, notes: string[]) {
+  const zBot = opts.bottom ?? 40;
+  const t = trimGarment(garment, { floor: opts.floor ?? 'auto', garmentBand: opts.garmentBand, garmentCrop: opts.garmentCrop, garmentShift: opts.garmentShift }, notes);
+  const { bb, gcx, gcy } = t;
+  const gz0 = bb.min[2], gh = bb.max[2] - gz0;
+  // height map: uniform, except a plain band squeezed to `factor`, its ends eased over 4 mm so the map has no kink
+  const pl = opts.plain && opts.plain.to > opts.plain.from && opts.plain.factor < 1 ? opts.plain : undefined;
+  const rate = (h: number) => {
+    if (!pl) return 1;
+    const e = 4, sm = (v: number) => { const c = Math.min(1, Math.max(0, v)); return c * c * (3 - 2 * c); };
+    return 1 - (1 - Math.max(0.05, pl.factor)) * sm((h - (pl.from - e)) / (2 * e)) * sm(((pl.to + e) - h) / (2 * e));
+  };
+  const STEP = 0.25, nz = Math.max(1, Math.ceil(gh / STEP));
+  const acc = new Float32Array(nz + 1);
+  for (let j = 1; j <= nz; j++) acc[j] = acc[j - 1] + STEP * rate((j - 0.5) * STEP);
+  const s = opts.size && opts.size > 0 ? opts.size : Math.min(1.5, Math.max(0.05, ((opts.top ?? 124) - zBot) / acc[nz]));
+  const Zof = (zg: number) => { const f = Math.min(nz - 1e-6, Math.max(0, (zg - gz0) / STEP)), j = Math.floor(f); return zBot + s * (acc[j] + (acc[j + 1] - acc[j]) * (f - j)); };
+  const zTop = Zof(gz0 + gh);
+  // its axis through the neck, its front (-y) to the goose's front
+  const { front, nx, ny } = standOf(goose);
+  const fx = Math.cos(front), fy = Math.sin(front);
+  const px = nx - (opts.back ?? 0) * fx - (opts.left ?? 0) * fy, py = ny - (opts.back ?? 0) * fy + (opts.left ?? 0) * fx;
+  const turn = front + Math.PI / 2 + ((opts.turn ?? 0) * Math.PI) / 180;
+  return { garment: t.garment, bb, gcx, gcy, gz0, gh, s, zBot, zTop, Zof, front, px, py, turn, squeeze: acc[nz] / gh };
+}
+
+/** An affine preview of where the fit puts the model: column-major 4x4 matrix in the goose's frame (a squeezed plain band is spread over the whole height). */
+export function naturalFrame(garment: ManifoldT, goose: ManifoldT, opts: NaturalOptions = {}): { matrix: number[]; size: number; span: [number, number] } {
+  const p = placement(garment, goose, opts, []);
+  const c = Math.cos(p.turn) * p.s, sn = Math.sin(p.turn) * p.s, h = p.s * p.squeeze;
+  // M = T(px, py, zBot) · S(s, s, h) · Rz(turn) · T(-gcx, -gcy, -gz0)
+  return { matrix: [c, sn, 0, 0, -sn, c, 0, 0, 0, 0, h, 0, p.px - (c * p.gcx - sn * p.gcy), p.py - (sn * p.gcx + c * p.gcy), p.zBot - h * p.gz0, 1], size: p.s, span: [p.zBot, p.zTop] };
 }
 
 /**
@@ -122,38 +183,17 @@ export async function naturalFit(garment: ManifoldT, goose: ManifoldT, opts: Nat
   const { Manifold, CrossSection } = await manifold();
   const notes: string[] = [];
   const clearance = opts.clearance ?? 0.4, minWall = opts.minWall ?? 1.2, maxPush = opts.maxPush ?? Infinity;
-  const zBot = opts.bottom ?? 40;
-  const t = trimGarment(garment, { floor: opts.floor ?? 'auto', garmentBand: opts.garmentBand }, notes);
-  garment = t.garment;
-  const { bb, gcx, gcy } = t;
-  const gz0 = bb.min[2], gh = bb.max[2] - gz0;
-
-  // height map: uniform, except a plain band squeezed to `factor`, its ends eased over 4 mm so the map has no kink
-  const pl = opts.plain;
-  const rate = (h: number) => {
-    if (!pl) return 1;
-    const e = 4, sm = (v: number) => { const c = Math.min(1, Math.max(0, v)); return c * c * (3 - 2 * c); };
-    return 1 - (1 - pl.factor) * sm((h - (pl.from - e)) / (2 * e)) * sm(((pl.to + e) - h) / (2 * e));
-  };
-  const STEP = 0.25, nz = Math.ceil(gh / STEP);
-  const acc = new Float32Array(nz + 1);
-  for (let j = 1; j <= nz; j++) acc[j] = acc[j - 1] + STEP * rate((j - 0.5) * STEP);
-  const s = opts.size ?? Math.min(1.5, ((opts.top ?? 124) - zBot) / acc[nz]);
-  const Zof = (zg: number) => { const f = Math.min(nz - 1e-6, Math.max(0, (zg - gz0) / STEP)), j = Math.floor(f); return zBot + s * (acc[j] + (acc[j + 1] - acc[j]) * (f - j)); };
+  const place = placement(garment, goose, opts, notes);
+  garment = place.garment;
+  const { bb, gcx, gcy, gz0, gh, s, zBot, zTop, Zof, front, px, py, turn } = place;
   const Zinv = (z: number) => { let lo = gz0, hi = gz0 + gh; for (let n = 0; n < 30; n++) { const m = (lo + hi) / 2; if (Zof(m) < z) lo = m; else hi = m; } return (lo + hi) / 2; };
-  const zTop = Zof(gz0 + gh);
   notes.push(`size ×${s.toFixed(2)}: ${(s * (bb.max[0] - bb.min[0])).toFixed(0)} × ${(s * (bb.max[1] - bb.min[1])).toFixed(0)} mm across, from z=${zBot.toFixed(0)} to ${zTop.toFixed(0)}`);
-
-  // where it stands: its axis through the neck, its front to the goose's front
-  const front = cavityProfile(goose, { ...DEFAULT_GARMENT, axisToNeck: 0 }).front;
-  const [nx, ny] = neckCentre(goose);
-  const fx = Math.cos(front), fy = Math.sin(front);
-  const px = nx - (opts.back ?? 0) * fx - (opts.left ?? 0) * fy, py = ny - (opts.back ?? 0) * fy + (opts.left ?? 0) * fx;
-  const turn = front + Math.PI / 2 + ((opts.turn ?? 0) * Math.PI) / 180;
 
   // the goose about that axis: the drop-on seat from the garment's bottom to its top
   const dz = 1, N = 180;
-  const body = sweepDown(clipProfile(bodyProfile(goose, zBot, dz, N, [px, py]), zBot, zTop));
+  const whole = bodyProfile(goose, zBot, dz, N, [px, py]);
+  // 'drop' sweeps the head and beak down through the garment too; 'tilt' only what is inside its height
+  const body = opts.collar === 'drop' ? clipProfile(sweepDown(whole), zBot, zTop) : sweepDown(clipProfile(whole, zBot, zTop));
   const seat: BodyProfile = offsetProfile(maxProfile(sweepDown(smoothProfile(envelopeProfile(body, 2, dz), 2)), body), clearance);
   const K = seat.z.length;
   // the placed garment's outside on the same grid
@@ -196,7 +236,7 @@ export async function naturalFit(garment: ManifoldT, goose: ManifoldT, opts: Nat
   let refined = garment.refineToLength(maxEdge);
   if (refined.numTri() > 3_000_000) refined = garment.refineToLength(maxEdge * 3);
   const tagged = opts.tags ? fromManifoldTagged(refined, opts.tags.firstID, opts.tags.count, opts.tags.fallback ?? 0) : null;
-  const g = tagged ? tagged.mesh : fromManifold(refined);
+  const g = smoothMesh(tagged ? tagged.mesh : fromManifold(refined), opts.smoothModel ?? 0);
   const P = new Float32Array(g.positions.length), nv = P.length / 3;
   const rRef = 0.5 * rMed, z0 = seat.z[0], zSpan = seat.z[K - 1] - z0;
   for (let v = 0; v < nv; v++) {
@@ -248,6 +288,11 @@ export async function naturalFit(garment: ManifoldT, goose: ManifoldT, opts: Nat
   if (bodies.length > kept.length) notes.push(`${bodies.length - kept.length} crumb(s) left out`);
   if (kept.length > 1) notes.push(`${kept.length} separate pieces`);
   solid = kept.length > 1 ? Manifold.union(kept) : kept[0];
+  let parts: ManifoldT[] | undefined;
+  if (opts.split && opts.split !== 'none') {
+    const o: GarmentOptions = { ...DEFAULT_GARMENT, hem: zBot, neck: zTop, split: opts.split, splitMagnets: opts.splitMagnets ?? 3, splitMagnetDiameter: opts.splitMagnetDiameter ?? 3, splitMagnetThickness: opts.splitMagnetThickness ?? 1 };
+    ({ solid, parts } = await splitGarment(solid, { centre: [px, py], front, shear: { sx: 0, sy: 0, z0: zBot } }, o, notes));
+  }
   const out = opts.tags ? fromManifoldTagged(solid, opts.tags.firstID, opts.tags.count, opts.tags.fallback ?? 0) : { mesh: fromManifold(solid), faceMaterial: undefined };
-  return { solid, mesh: out.mesh, faceMaterial: out.faceMaterial, size: s, span: [zBot, zTop], mostNeeded: most, opened, notes };
+  return { solid, mesh: out.mesh, faceMaterial: out.faceMaterial, size: s, span: [zBot, zTop], mostNeeded: most, opened, parts, notes };
 }

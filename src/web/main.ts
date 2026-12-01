@@ -22,6 +22,7 @@ import { decodePart, encodePart } from '../part-file.ts';
 import { PaintModel } from '../paint-model.ts';
 import { DEFAULT_NECK, fitOnNeck, makeNeckBand, SLOT_SKIN, type NeckBand, type NeckOptions } from '../neck.ts';
 import { contourGarment, wrapGarment, cavityProfile, wrapFrame, trimGarment, type Cavity, type GarmentOptions, type WrapOptions } from '../clothing.ts';
+import { naturalFit, naturalFrame, type NaturalOptions } from '../natural-fit.ts';
 import { expandRuns, type GooseColors } from '../goose-colors.ts';
 import { addMagnetHole } from '../hole.ts';
 import type { MagnetVoid } from '../voids.ts';
@@ -469,6 +470,7 @@ let loadSerial = 0;
 async function loadFile(file: File, stay = false, before?: () => void) {
   if (IMAGE_FILE.test(file.name)) return loadFlat(file);
   if (!before) currentBuild = null; // a model loaded by hand is a new build
+  if (!before && legacyWrap) { legacyWrap = false; $<HTMLSelectElement>('cloth-fit').value = 'natural'; updateFitControls(); }
   status(`Reading ${file.name}…`);
   let loaded: Awaited<ReturnType<typeof loadModel>>;
   try {
@@ -506,7 +508,7 @@ async function loadFile(file: File, stay = false, before?: () => void) {
   resetPositions(); // a new model starts every position afresh
   before?.(); // reopening a saved build puts its settings back here, before the first prepare
   await applyPrepare();
-  $('cloth-model').textContent = `${file.name} is loaded and ready to wrap.${loaded.repaired ? ' It was rebuilt on a voxel grid on import.' : ''}`;
+  $('cloth-model').textContent = `${file.name} is loaded and ready to fit.${loaded.repaired ? ' It was rebuilt on a voxel grid on import.' : ''}`;
   updateClearButtons();
   if (tab === 'clothing') wrapPreview();
 }
@@ -1924,7 +1926,38 @@ function garmentOptions(): Partial<WrapOptions> {
   };
 }
 
-// ghost preview of the loaded model, cropped, where the wrap will put it; the body profile is cached per hem/neck/lean
+/** How a loaded model is fitted: 'natural' keeps its shape (the default), 'wrap' stretches it between hem and neck. */
+const clothFit = () => $<HTMLSelectElement>('cloth-fit').value as 'natural' | 'wrap';
+/** The natural fit's settings; the turn, shift, band, crops, clearance, wall, collar and split are the fields the wrap uses too. */
+function naturalOptions(): NaturalOptions {
+  const o = garmentOptions();
+  const box = (id: string) => boxNumber(id);
+  const lo = box('nat-plain-lo'), hi = box('nat-plain-hi'), pct = box('nat-plain-pct');
+  return {
+    size: Number.isFinite(box('nat-size')) ? box('nat-size') : undefined,
+    bottom: Number.isFinite(box('nat-bottom')) ? box('nat-bottom') : 40, top: Number.isFinite(box('nat-top')) ? box('nat-top') : 124,
+    maxPush: $<HTMLSelectElement>('nat-back').value === 'cover' ? Infinity : Number.isFinite(box('nat-push')) ? box('nat-push') : 4,
+    plain: Number.isFinite(lo) && Number.isFinite(hi) && hi > lo ? { from: lo, to: hi, factor: (Number.isFinite(pct) ? pct : 20) / 100 } : undefined,
+    turn: o.garmentTurn, garmentShift: o.garmentShift, garmentBand: o.garmentBand, garmentCrop: o.garmentCrop, smoothModel: o.smoothModel,
+    clearance: o.clearance, minWall: Math.max(0.4, o.thickness ?? 1.2), collar: o.collar,
+    split: o.split, splitMagnets: o.splitMagnets, splitMagnetDiameter: o.splitMagnetDiameter, splitMagnetThickness: o.splitMagnetThickness,
+    tags: o.tags,
+  };
+}
+/** Shows the fields of the chosen fit, and what the two rings mean with it. */
+function updateFitControls() {
+  const natural = clothFit() === 'natural';
+  $('fit-natural').classList.toggle('hidden', !natural);
+  $('fit-wrap').classList.toggle('hidden', natural);
+  $('nat-push-row').classList.toggle('hidden', $<HTMLSelectElement>('nat-back').value === 'cover');
+  $('cloth-rings').textContent = natural
+    ? 'The two rings show the hem and the neck of a shirt made here. A loaded model is fitted by its own settings below.'
+    : 'The two rings show the hem and the neck.';
+}
+/** set when a build from before the natural fit was opened with the wrap chosen for it: the next model loaded by hand goes back to the natural fit */
+let legacyWrap = false;
+
+// ghost preview of the loaded model, cropped, where the fit will put it; the body profile is cached per hem/neck/lean
 let cavityKey = '', cavity: Cavity | null = null;
 let cropKey = '', ghost: THREE.Mesh | null = null;
 let previewTimer = 0;
@@ -1933,16 +1966,17 @@ function wrapPreview() {
   if (tab !== 'clothing' || !accessoryManifold || !gooseManifold) { hideGhost(); return; }
   if (accessoryObject) accessoryObject.visible = false;
   const o = garmentOptions();
-  if (o.neck! <= o.hem!) return;
-  const key = [o.hem, o.neck, o.axisToNeck, o.clearance, o.collar, o.smooth, o.frontOffset, o.neckSpread, o.neckSpreadHeight].join('/');
-  if (key !== cavityKey) {
+  const natural = clothFit() === 'natural';
+  if (!natural && o.neck! <= o.hem!) return;
+  const key = natural ? 'natural' : [o.hem, o.neck, o.axisToNeck, o.clearance, o.collar, o.smooth, o.frontOffset, o.neckSpread, o.neckSpreadHeight].join('/');
+  if (!natural && key !== cavityKey) {
     cavityKey = key;
     cavity = null;
     clearTimeout(previewTimer);
     previewTimer = window.setTimeout(() => { cavity = cavityProfile(gooseManifold, o); wrapPreview(); }, 50);
     return;
   }
-  if (!cavity) return;
+  if (!natural && !cavity) return;
   const ck = [loadSerial, rawName, o.garmentBand, o.garmentCrop].join('/');
   if (ck !== cropKey || !ghost) {
     cropKey = ck;
@@ -1951,14 +1985,16 @@ function wrapPreview() {
     ghost.matrixAutoUpdate = false;
     scene.add(ghost);
   }
-  const f = wrapFrame(accessoryManifold, cavity, o);
-  ghost.matrix.fromArray(f.matrix);
+  ghost.matrix.fromArray(natural ? naturalFrame(accessoryManifold, gooseManifold, naturalOptions()).matrix : wrapFrame(accessoryManifold, cavity!, o).matrix);
   ghost.visible = !fittedObject;
   if (accessoryObject) accessoryObject.visible = false;
 }
-for (const id of ['wrap-turn', 'wrap-dx', 'wrap-dy', 'wrap-band-lo', 'wrap-band-hi', 'wrap-crop-l', 'wrap-crop-r', 'wrap-crop-f', 'wrap-crop-b', 'cloth-keep-top', 'cloth-spread', 'cloth-spread-height', 'cloth-lean', 'cloth-front', 'cloth-hem', 'cloth-neck']) {
+for (const id of ['wrap-turn', 'wrap-dx', 'wrap-dy', 'wrap-band-lo', 'wrap-band-hi', 'wrap-crop-l', 'wrap-crop-r', 'wrap-crop-f', 'wrap-crop-b', 'cloth-keep-top', 'cloth-spread', 'cloth-spread-height', 'cloth-lean', 'cloth-front', 'cloth-hem', 'cloth-neck',
+  'nat-size', 'nat-bottom', 'nat-top', 'nat-plain-lo', 'nat-plain-hi', 'nat-plain-pct']) {
   $<HTMLInputElement>(id).addEventListener('input', wrapPreview);
 }
+for (const id of ['cloth-fit', 'nat-back']) $<HTMLSelectElement>(id).addEventListener('change', () => { updateFitControls(); wrapPreview(); });
+updateFitControls();
 function updateGuides() {
   const o = garmentOptions();
   syncSlider('cloth-hem');
@@ -1972,20 +2008,22 @@ for (const id of ['cloth-hem', 'cloth-neck']) $<HTMLInputElement>(id).oninput = 
 
 async function makeGarment(kind: 'shirt' | 'wrap') {
   const o = garmentOptions();
-  if (o.neck! <= o.hem!) { status('The neck must be above the hem.'); return; }
+  const natural = kind === 'wrap' && clothFit() === 'natural';
+  if (!natural && o.neck! <= o.hem!) { status('The neck must be above the hem.'); return; }
   if (kind === 'wrap' && !accessoryManifold) { status('Load a garment model on the Accessory tab first.'); return; }
-  status(kind === 'shirt' ? 'Building the shirt…' : 'Wrapping the model over the body…');
+  status(kind === 'shirt' ? 'Building the shirt…' : natural ? `Fitting the model to the ${character.word}…` : 'Wrapping the model over the body…');
   $<HTMLButtonElement>('make-shirt').disabled = true;
   $<HTMLButtonElement>('wrap-garment').disabled = true;
   await new Promise((r) => setTimeout(r, 20));
   try {
     const t0 = performance.now();
-    const g = kind === 'shirt' ? await contourGarment(gooseManifold, o) : await wrapGarment(accessoryManifold!, gooseManifold, o);
+    const fit = natural ? await naturalFit(accessoryManifold!, gooseManifold, naturalOptions()) : null;
+    const g = fit ? { ...fit, warnings: fit.notes } : kind === 'shirt' ? await contourGarment(gooseManifold, o) : await wrapGarment(accessoryManifold!, gooseManifold, o);
     clearFitted();
     showFitted(g.mesh, g.faceMaterial);
     garmentParts = g.parts && g.parts.length > 1 ? g.parts.map((p) => fromManifold(p)) : null;
     garmentKind = kind;
-    garmentName = kind === 'shirt' ? `shirt.${o.hem}-${o.neck}` : `${rawName.replace(/\.[^.]+$/, '')}.wrapped`;
+    garmentName = kind === 'shirt' ? `shirt.${o.hem}-${o.neck}` : `${rawName.replace(/\.[^.]+$/, '')}.${natural ? 'fitted' : 'wrapped'}`;
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
     $('cloth-result').textContent = `Done in ${secs} s: ${g.solid.volume().toFixed(0)} mm³, ${(g.mesh.triangles.length / 3).toLocaleString()} faces. ${g.warnings.join('; ')}`;
     updateExports();
@@ -2333,7 +2371,10 @@ function applySaved(st: SavedState) {
   positions.clear();
   for (const [k, v] of st.positions) positions.set(k, v);
   if (st.activePoint === 'neck' || profile.points[st.activePoint]) activePoint = st.activePoint;
+  // a build saved before the natural fit existed was wrapped: it opens as it was made
+  if (!('cloth-fit' in st.inputs)) { $<HTMLSelectElement>('cloth-fit').value = 'wrap'; legacyWrap = true; }
   writeInputs(st.inputs);
+  updateFitControls();
   puckAt = st.puckAt;
   flatMountAt = st.flatMountAt;
   if (st.flatImageSettings) flatImageSettings = st.flatImageSettings;
