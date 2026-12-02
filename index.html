@@ -297,18 +297,41 @@
       <section id="tab-clothing" class="tab hidden">
         <div class="step">
           <h2><span class="n">1</span>Garment</h2>
-          <p class="small muted">A shirt made here, or a loaded model fitted to the body. It slips on over the head. No magnets.</p>
-          <label class="file">
-            <input type="file" id="cloth-file" accept=".stl,.obj,.3mf" />
-            <span><b>Choose a model to fit</b> or drop it on the view<br /><span class="muted">leave empty to make a plain shirt</span></span>
-          </label>
-          <p id="cloth-model" class="small muted">No model loaded; Make shirt needs none.</p>
+          <div class="segmented" id="cloth-mode" role="tablist" aria-label="What to make">
+            <button type="button" role="tab" data-mode="shirt" class="active">A shirt made here</button>
+            <button type="button" role="tab" data-mode="model">A model I load</button>
+          </div>
+          <p class="small muted" data-for="shirt">A plain shirt shaped to the body between the two rings, with a neckline, fabric and buttons of your choosing. It slips on over the head. No magnets.</p>
+          <div data-for="natural wrap">
+            <label class="file">
+              <input type="file" id="cloth-file" accept=".stl,.obj,.3mf" />
+              <span><b>Choose a model to fit</b> or drop it on the view<br /><span class="muted">a hoodie, a coat, a sweater: STL, OBJ or 3MF</span></span>
+            </label>
+            <p id="cloth-model" class="small muted">No model loaded yet.</p>
+          </div>
           <div class="row"><button id="clear-cloth" disabled title="Nothing to clear">Clear model and garment</button></div>
         </div>
 
-        <div class="step">
-          <h2><span class="n">2</span>Shape</h2>
-          <p id="cloth-rings" class="small muted">The two rings on the goose show the hem and the neck.</p>
+        <div class="step" id="cloth-settings">
+          <h2><span class="n">2</span>Settings</h2>
+          <div class="segmented subtabs" id="cloth-groups" role="tablist" aria-label="Settings">
+            <button type="button" role="tab" data-group="fit" class="active"><span data-for="shirt">Shape</span><span data-for="natural wrap">Fit</span></button>
+            <button type="button" role="tab" data-group="neck">Neck</button>
+            <button type="button" role="tab" data-group="fabric" data-for="shirt">Fabric</button>
+            <button type="button" role="tab" data-group="adjust" data-for="natural wrap">Adjust</button>
+            <button type="button" role="tab" data-group="split">Split</button>
+          </div>
+
+          <!-- Shape (a shirt) or Fit (a loaded model) -->
+          <div class="cloth-group active" data-group="fit">
+            <div class="field" data-for="natural wrap"><span>Fit</span>
+              <select id="cloth-fit">
+                <option value="natural">Natural: keeps its shape</option>
+                <option value="wrap">Wrap: stretches it</option>
+              </select>
+            </div>
+            <div data-for="shirt wrap">
+              <p id="cloth-rings" class="small muted">The two rings on the goose show the hem and the neck.</p>
           <div class="slider">
             <div class="slider-head"><span>Hem height</span><span class="val"><input type="number" id="cloth-hem-num" step="1" min="10" max="150" /><span class="unit">mm</span></span></div>
             <input type="range" id="cloth-hem" min="10" max="150" step="1" value="46" />
@@ -317,19 +340,61 @@
             <div class="slider-head"><span>Neck height</span><span class="val"><input type="number" id="cloth-neck-num" step="1" min="20" max="175" /><span class="unit">mm</span></span></div>
             <input type="range" id="cloth-neck" min="20" max="175" step="1" value="108" />
           </div>
-          <div class="field"><span>Wall thickness</span><span class="val"><input type="number" id="cloth-thick" min="0.4" step="0.1" value="1.6" /><span class="unit">mm</span></span></div>
-          <div class="field"><span>Clearance to the body</span><span class="val"><input type="number" id="cloth-clear" min="0" step="0.05" value="0.4" /><span class="unit">mm</span></span></div>
+            </div>
+            <div id="fit-natural" data-for="natural">
+              <div class="field"><span>Back</span>
+                <select id="nat-back">
+                  <option value="open">Open: tail comes out</option>
+                  <option value="cover">Covered: over the tail</option>
+                </select>
+              </div>
+              <div id="nat-push-row" class="field"><span>Ease the wall out by up to</span><span class="val"><input type="number" id="nat-push" min="0" step="0.5" value="4" /><span class="unit">mm</span></span></div>
+              <div class="field"><span>Size</span><span class="val"><span class="unit">×</span><input type="number" id="nat-size" min="0.1" max="5" step="0.05" value="" placeholder="auto" /></span></div>
+              <div class="field"><span>Sits from</span><span class="val"><input type="number" id="nat-bottom" step="1" min="8" max="150" value="40" /><span class="unit">up to</span><input type="number" id="nat-top" step="1" min="20" max="175" value="124" /><span class="unit">mm</span></span></div>
+              <div class="field"><span>Draw fabric in</span>
+                <select id="nat-draw">
+                  <option value="none">No</option>
+                  <option value="front">At the front</option>
+                  <option value="all">All round</option>
+                </select>
+              </div>
+              <div id="nat-draw-row" class="field hidden"><span>Draw it in by up to</span><span class="val"><input type="number" id="nat-draw-max" min="0" step="1" value="30" /><span class="unit">mm</span></span></div>
+            </div>
+            <div id="fit-wrap" class="hidden" data-for="wrap">
+              <div class="field"><span>Keep the top in proportion</span><span class="val"><input type="number" id="cloth-keep-top" step="1" min="0" value="30" /><span class="unit">mm</span></span></div>
+              <div class="field"><span>Liner</span><span class="val"><input type="number" id="cloth-liner" step="0.1" min="0" value="0" /><span class="unit">mm</span></span></div>
+            </div>
+            <div class="field"><span>Wall thickness</span><span class="val"><input type="number" id="cloth-thick" min="0.4" step="0.1" value="1.6" /><span class="unit">mm</span></span></div>
+            <div class="field"><span>Clearance to the body</span><span class="val"><input type="number" id="cloth-clear" min="0" step="0.05" value="0.4" /><span class="unit">mm</span></span></div>
+            <label class="check"><input type="checkbox" id="cloth-form-fit" /> Form fit: hug the chest and under the tail. It cannot slide on, so split it in two.</label>
+            <details class="help" data-for="natural">
+              <summary>How the natural fit works</summary>
+              <p class="muted small">The model keeps its own shape at one scale and stands with its collar round the neck. The goose is carved out of its inside, and the wall only moves where the goose would come through it. It is shown where it will stand.</p>
+              <p class="muted small"><b>Size and Sits from.</b> The bottom edge sits at the first height. Left on auto, the size is the largest that keeps the top edge under the second.</p>
+              <p class="muted small"><b>Back.</b> Open cuts the wall away where the back and tail come through, after easing it out by the amount given. Covered draws the wall out over them.</p>
+              <p class="muted small"><b>Draw fabric in.</b> A model cut for a deeper chest or a wider neck stands off the goose. Drawing it in moves the wall toward the body, to 1 mm off it, by no more than the limit. The collar closes on the neck too, so check that the head still goes through, or split the garment.</p>
+              <p class="muted small"><b>Wall thickness</b> is the least wall kept over the goose.</p>
+            </details>
+            <details class="help" data-for="wrap">
+              <summary>How the wrap works</summary>
+              <p class="muted small">The loaded model is shown where the wrap will put it (scaled and leaned, before bending to the body). Line it up, then wrap. It is stretched between the hem and neck heights, which distorts sleeves and hoods.</p>
+              <p class="muted small"><b>Keep the top in proportion.</b> Collar and hood keep their shape; the rest stretches to the hem.</p>
+              <p class="muted small"><b>Liner.</b> A smooth layer between the body and the model, for thin or noisy models (moves the model out by as much).</p>
+            </details>
+          </div>
+
+          <!-- Neck -->
+          <div class="cloth-group" data-group="neck">
           <div class="field"><span>Collar</span>
             <select id="cloth-collar">
-              <option value="tilt">Opens at the front; goes on tilted, beak first</option>
-              <option value="drop">Clears head and beak; drops straight on</option>
-              <option value="back">Clears head and beak; the room is behind the neck, the front stays</option>
+              <option value="tilt">Tilts on, beak first</option>
+              <option value="drop">Drops on over the head</option>
+              <option value="back">Room behind the neck</option>
             </select>
           </div>
           <div class="field"><span>Extra gap at the neck</span><span class="val"><input type="number" id="cloth-gap" min="0" step="0.5" value="1" /><span class="unit">mm</span></span></div>
           <div class="field"><span>Spread the collar</span><span class="val"><input type="number" id="cloth-spread" step="0.5" min="0" value="0" /><span class="unit">mm out</span><input type="number" id="cloth-spread-height" step="1" min="1" value="15" /><span class="unit">mm high</span></span></div>
-          <details>
-            <summary>Neckline and collar</summary>
+            <div data-for="shirt">
             <div class="field"><span>Neckline</span>
               <select id="cloth-neckline">
                 <option value="v">V</option>
@@ -343,19 +408,27 @@
               <input type="range" id="cloth-neckline-width" min="10" max="120" step="5" value="45" />
             </div>
             <div class="field"><span>Collar height above the neck</span><span class="val"><input type="number" id="cloth-collar-height" min="0" step="0.5" value="0" /><span class="unit">mm</span></span></div>
+            </div>
+            <div data-for="shirt wrap">
             <div class="slider">
               <div class="slider-head"><span>Turn the front</span><span class="val"><input type="number" id="cloth-front-num" step="5" min="-180" max="180" /><span class="unit">°</span></span></div>
               <input type="range" id="cloth-front" min="-180" max="180" step="5" value="0" />
             </div>
-            <p class="small muted">0 points the front at the head.</p>
             <div class="slider">
               <div class="slider-head"><span>Lean toward the neck</span><span class="val"><input type="number" id="cloth-lean-num" step="0.1" min="0" max="1" /></span></div>
               <input type="range" id="cloth-lean" min="0" max="1" step="0.1" value="1" />
             </div>
-            <p class="small muted">0 is straight up from the body's centre, 1 centres the collar on the neck.</p>
-          </details>
-          <details>
-            <summary>Fabric and details</summary>
+            </div>
+            <details class="help">
+              <summary>About the collar</summary>
+              <p class="muted small"><b>Collar.</b> How the garment gets past the head. <i>Tilts on</i>: it opens at the front and goes on tilted, beak first. <i>Drops on</i>: the neck clears the head and beak all round, so it drops straight on. <i>Room behind the neck</i>: it clears them too, but the room is made behind the neck and the front stays as it is.</p>
+              <p class="muted small"><b>Extra gap</b> widens the neck all round and <b>Spread the collar</b> opens out its top edge. On a loaded model both work over the spread's height, measured down from its top edge.</p>
+              <p class="muted small" data-for="shirt wrap"><b>Turn the front.</b> 0 points the front at the head. <b>Lean toward the neck.</b> 0 is straight up from the body's centre, 1 centres the collar on the neck.</p>
+            </details>
+          </div>
+
+          <!-- Fabric (a shirt) -->
+          <div class="cloth-group" data-group="fabric" data-for="shirt">
             <div class="field"><span>Fabric</span>
               <select id="cloth-fabric">
                 <option value="plain">Plain</option>
@@ -369,84 +442,74 @@
             <label class="check"><input type="checkbox" id="cloth-placket" /> Placket strip down the front</label>
             <div class="field"><span>Ribbed hem band</span><span class="val"><input type="number" id="cloth-hem-band" step="1" min="0" value="0" /><span class="unit">mm</span></span></div>
             <div class="field"><span>Stripes every</span><span class="val"><input type="number" id="cloth-stripes" step="1" min="0" value="0" /><span class="unit">mm</span></span></div>
-            <p class="small muted">0 is none. Stripes are painted in the second palette colour.</p>
             <div class="field"><span>Smoothing</span><span class="val"><input type="number" id="cloth-smooth" step="1" min="0" max="6" value="2" /></span></div>
-          </details>
-          <details>
-            <summary>Split in two with magnets</summary>
-            <div class="field"><span>Split</span>
-              <select id="cloth-split">
-                <option value="none">No, one piece that slides on</option>
-                <option value="sides">Left and right halves (seams at the front and back)</option>
-                <option value="front-back">Front and back halves (seams at the sides)</option>
-              </select>
-            </div>
-            <label class="check"><input type="checkbox" id="cloth-form-fit" /> Form fit: hug the chest and under the tail (the halves clip on, so undercuts are fine)</label>
-            <div class="field"><span>Magnets per seam</span><span class="val"><input type="number" id="cloth-split-magnets" step="1" min="0" value="3" /></span></div>
-            <div class="field"><span>Discs</span><span class="val"><input type="number" id="cloth-split-magnet-dia" min="1" step="0.5" value="3" /><span class="unit">×</span><input type="number" id="cloth-split-magnet-thick" min="0.5" step="0.5" value="1" /><span class="unit">mm</span></span></div>
-            <p class="muted small">Pockets face each other across the seam, with 0.3 mm of play on the diameter. Where the wall is too thin for the magnet, a small round pad is added on the outside. Export gives the halves as two objects in the 3MF, or one STL per half.</p>
-            <div class="field"><span>Move the cut</span><span class="val"><input type="number" id="cloth-split-move" step="1" min="-60" max="60" value="0" /><span class="unit">mm</span></span></div>
-            <div class="field"><span>Turn it</span><span class="val"><input type="number" id="cloth-split-turn" step="1" min="-90" max="90" value="0" /><span class="unit">°</span></span></div>
-            <div class="field"><span>Lean it</span><span class="val"><input type="number" id="cloth-split-lean" step="1" min="-45" max="45" value="0" /><span class="unit">°</span></span></div>
-            <p class="muted small" id="cloth-split-note">The cut shows in the view as a sheet until the garment is made with it. Left at 0 it goes straight up and down through the garment's middle. Move slides it toward the back (front and back halves) or toward the <span class="cw">goose</span>'s left (left and right halves); a minus goes the other way. Turn swings it about the upright, counter-clockwise seen from above. Lean tips its top the way Move goes, for a garment that does not sit straight up and down. The magnets follow the cut.</p>
-          </details>
-          <details id="wrap-details" open>
-            <summary>Fitting a loaded model</summary>
-            <div class="field"><span>Fit</span>
-              <select id="cloth-fit">
-                <option value="natural">Natural: keeps the model's shape</option>
-                <option value="wrap">Wrap: stretches it over the body</option>
-              </select>
-            </div>
-            <div id="fit-natural">
-              <p class="muted small">The model keeps its own shape at one scale and stands with its collar round the neck. The goose is carved out of its inside, and the wall only moves where the goose would come through it. It is shown where it will stand.</p>
-              <div class="field"><span>Back</span>
-                <select id="nat-back">
-                  <option value="open">Open: the back and tail come out</option>
-                  <option value="cover">Covered: drawn out over the back and tail</option>
-                </select>
-              </div>
-              <div class="field"><span>Size</span><span class="val"><span class="unit">×</span><input type="number" id="nat-size" min="0.1" max="5" step="0.05" value="" placeholder="auto" /></span></div>
-              <div class="field"><span>Sits from</span><span class="val"><input type="number" id="nat-bottom" step="1" min="8" max="150" value="40" /><span class="unit">up to</span><input type="number" id="nat-top" step="1" min="20" max="175" value="124" /><span class="unit">mm</span></span></div>
-              <p class="small muted">The bottom edge sits at the first height. Left on auto, the size is the largest that keeps the top edge under the second.</p>
-              <div id="nat-push-row" class="field"><span>Ease the wall out by up to</span><span class="val"><input type="number" id="nat-push" min="0" step="0.5" value="4" /><span class="unit">mm</span></span></div>
-              <div class="field"><span>Shorten a plain band</span><span class="val"><input type="number" id="nat-plain-lo" step="1" min="0" value="" placeholder="from" /><span class="unit">to</span><input type="number" id="nat-plain-hi" step="1" min="0" value="" placeholder="to" /><span class="unit">mm up, to</span><input type="number" id="nat-plain-pct" step="5" min="5" max="100" value="20" /><span class="unit">%</span></span></div>
-              <p class="small muted">For a long model with a featureless stretch (a shirt's torso): that band of its height is squeezed and everything else keeps its proportions. Leave empty for none.</p>
-              <div class="field"><span>Move parts by hand</span><span class="val"><button type="button" id="nat-grab">Grab a part</button><button type="button" id="nat-apply" disabled title="Nothing to apply: move a handle first">Apply</button></span></div>
-              <p class="small muted" id="nat-grab-note">Press Grab a part, then click the garment where you want to take hold of it: a ring marks the part held. Drag the handle's dot to where that part should go, up, down or round the body. The distance shows beside the cursor as you drag, and a line joins the part to its new place. Nothing is fitted until you press Apply, so you can keep adjusting, or set several handles first. Each handle's part goes where its own dot says whatever the others do, and a handle you leave where it is holds its part in place while the others pull. With Keep its shape the part (a hood's tip, a pocket) stays as it was made and lies on the body in one piece, and the stretch goes into the fabric round it.</p>
-              <div id="nat-handle-list"></div>
-              <input type="hidden" id="nat-handles" value="" />
-              <p class="small muted">Clearance, wall thickness (the least wall kept over the goose), the collar, the gap and spread at the neck, the split and form fit come from the settings above. The gap widens the model's neck all round over the spread's height, measured down from its top edge. Hem and neck heights are for shirts and the wrap.</p>
-            </div>
-            <div id="fit-wrap" class="hidden">
-              <p class="muted small">The loaded model is shown where the wrap will put it (scaled and leaned, before bending to the body). Line it up, then wrap. It is stretched between the hem and neck heights, which distorts sleeves and hoods.</p>
-              <div class="field"><span>Keep the top in proportion</span><span class="val"><input type="number" id="cloth-keep-top" step="1" min="0" value="30" /><span class="unit">mm</span></span></div>
-              <p class="small muted">Collar and hood keep their shape; the rest stretches to the hem.</p>
-              <div class="field"><span>Liner</span><span class="val"><input type="number" id="cloth-liner" step="0.1" min="0" value="0" /><span class="unit">mm</span></span></div>
-              <p class="small muted">A smooth layer between the body and the model, for thin or noisy models (moves the model out by as much).</p>
-            </div>
+            <p class="small muted">Buttons, the hem band and stripes are off at 0. Stripes are painted in the second palette colour.</p>
+          </div>
+
+          <!-- Adjust (a loaded model) -->
+          <div class="cloth-group" data-group="adjust" data-for="natural wrap">
             <div class="slider">
               <div class="slider-head"><span>Turn the model</span><span class="val"><input type="number" id="wrap-turn-num" step="5" min="-180" max="180" /><span class="unit">°</span></span></div>
               <input type="range" id="wrap-turn" min="-180" max="180" step="5" value="0" />
             </div>
-            <p class="small muted">If it imports facing the wrong way, turn it 180°.</p>
             <div class="field"><span>Shift its axis</span><span class="val"><span class="unit">x</span><input type="number" id="wrap-dx" step="0.5" value="0" /><span class="unit">y</span><input type="number" id="wrap-dy" step="0.5" value="0" /><span class="unit">mm</span></span></div>
-            <div class="field"><span>Use the model from</span><span class="val"><input type="number" id="wrap-band-lo" step="1" min="0" value="0" /><span class="unit">to</span><input type="number" id="wrap-band-hi" step="1" min="0" value="" placeholder="top" /><span class="unit">mm up</span></span></div>
-            <p class="small muted">Measured above its bottom; the rest is cut away.</p>
-            <div class="field"><span>Crop its sides</span><span class="val"><span class="unit">L</span><input type="number" id="wrap-crop-l" step="1" min="0" value="0" /><span class="unit">R</span><input type="number" id="wrap-crop-r" step="1" min="0" value="0" /><span class="unit">F</span><input type="number" id="wrap-crop-f" step="1" min="0" value="0" /><span class="unit">B</span><input type="number" id="wrap-crop-b" step="1" min="0" value="0" /></span></div>
+            <div class="field"><span>Use it from</span><span class="val"><input type="number" id="wrap-band-lo" step="1" min="0" value="0" /><span class="unit">to</span><input type="number" id="wrap-band-hi" step="1" min="0" value="" placeholder="top" /><span class="unit">mm up</span></span></div>
+            <div class="field"><span>Crop</span><span class="val"><span class="unit">L</span><input type="number" id="wrap-crop-l" step="1" min="0" value="0" /><span class="unit">R</span><input type="number" id="wrap-crop-r" step="1" min="0" value="0" /><span class="unit">F</span><input type="number" id="wrap-crop-f" step="1" min="0" value="0" /><span class="unit">B</span><input type="number" id="wrap-crop-b" step="1" min="0" value="0" /></span></div>
             <div class="field"><span>Smooth the model</span><span class="val"><input type="number" id="cloth-smooth-model" step="1" min="0" max="10" value="0" /><span class="unit">passes</span></span></div>
-            <p class="small muted">Removes fine surface texture (knit, noise). A closed bottom (pen pots) is cut off automatically.</p>
-          </details>
+            <div data-for="natural">
+              <div class="field"><span>Shorten a band</span><span class="val"><input type="number" id="nat-plain-lo" step="1" min="0" value="" placeholder="from" /><span class="unit">to</span><input type="number" id="nat-plain-hi" step="1" min="0" value="" placeholder="to" /><span class="unit">mm up, to</span><input type="number" id="nat-plain-pct" step="5" min="5" max="100" value="20" /><span class="unit">%</span></span></div>
+              <div class="field"><span>Move parts by hand</span><span class="val"><button type="button" id="nat-grab">Grab a part</button><button type="button" id="nat-apply" disabled title="Nothing to apply: move a handle first">Apply</button></span></div>
+              <div id="nat-handle-list"></div>
+              <input type="hidden" id="nat-handles" value="" />
+            </div>
+            <details class="help">
+              <summary>About these</summary>
+              <p class="muted small"><b>Turn the model.</b> If it imports facing the wrong way, turn it 180°. <b>Shift its axis</b> moves the model off the neck's centre, y toward the tail and x toward the goose's left.</p>
+              <p class="muted small"><b>Use it from</b> is measured above the model's bottom; the rest is cut away. <b>Crop</b> cuts millimetres off its left, right, front and back. <b>Smooth the model</b> removes fine surface texture (knit, noise). A closed bottom (pen pots) is cut off automatically.</p>
+              <p class="muted small" data-for="natural"><b>Shorten a band.</b> For a long model with a featureless stretch (a shirt's torso): that band of its height is squeezed and everything else keeps its proportions. Leave empty for none.</p>
+              <p class="small muted" id="nat-grab-note">Press Grab a part, then click the garment where you want to take hold of it: a ring marks the part held. Drag the handle's dot to where that part should go, up, down or round the body. The distance shows beside the cursor as you drag, and a line joins the part to its new place. Nothing is fitted until you press Apply, so you can keep adjusting, or set several handles first. Each handle's part goes where its own dot says whatever the others do, and a handle you leave where it is holds its part in place while the others pull. With Keep its shape the part (a hood's tip, a pocket) stays as it was made and lies on the body in one piece, and the stretch goes into the fabric round it.</p>
+            </details>
+          </div>
+
+          <!-- Split -->
+          <div class="cloth-group" data-group="split">
+            <div class="field"><span>Split</span>
+              <select id="cloth-split">
+                <option value="none">No, one piece</option>
+                <option value="sides">Left and right halves</option>
+                <option value="front-back">Front and back halves</option>
+              </select>
+            </div>
+            <div id="cloth-split-fields">
+              <h3 class="sub">Magnets</h3>
+              <div class="field"><span>Magnets per seam, up to</span><span class="val"><input type="number" id="cloth-split-magnets" step="1" min="0" value="3" /></span></div>
+              <div class="field"><span>Discs</span><span class="val"><input type="number" id="cloth-split-magnet-dia" min="1" step="0.5" value="3" /><span class="unit">×</span><input type="number" id="cloth-split-magnet-thick" min="0.5" step="0.5" value="1" /><span class="unit">mm</span></span></div>
+              <label class="check"><input type="checkbox" id="cloth-split-pads" /> Add a round pad outside the wall where it is too thin for a magnet</label>
+              <div class="field"><span>Magnets by hand</span><span class="val"><button type="button" id="cloth-split-view" disabled title="Make or fit the garment first">Show the cut flat</button></span></div>
+              <input type="hidden" id="cloth-split-sites" value="" />
+              <h3 class="sub">Where the cut goes</h3>
+              <div class="field"><span>Move the cut</span><span class="val"><input type="number" id="cloth-split-move" step="1" min="-60" max="60" value="0" /><span class="unit">mm</span></span></div>
+              <div class="field"><span>Turn it</span><span class="val"><input type="number" id="cloth-split-turn" step="1" min="-90" max="90" value="0" /><span class="unit">°</span></span></div>
+              <div class="field"><span>Lean it</span><span class="val"><input type="number" id="cloth-split-lean" step="1" min="-45" max="45" value="0" /><span class="unit">°</span></span></div>
+              <label class="check"><input type="checkbox" id="cloth-split-show" checked /> Show the cut in the view</label>
+              <label class="check"><input type="checkbox" id="cloth-split-apart" /> Show the two halves pulled apart</label>
+              <div class="actions"><button type="button" id="cloth-recut" disabled title="Make or fit the garment first">Cut again</button></div>
+              <details class="help">
+                <summary>About the cut and its magnets</summary>
+                <p class="muted small">Left and right halves have their seams at the front and back; front and back halves have them at the sides. The garment is always cut in two, with or without magnets. A magnet only goes where the wall can hold it: the disc with 0.6 mm of wall round it and behind it, in both halves. A thin garment may get fewer than you ask for, or none, and the result says so. Pockets face each other across the cut, with 0.3 mm of play on the diameter.</p>
+                <p class="muted small" id="cloth-split-note">The cut shows in the view as a sheet with three knobs: drag the middle one to slide the cut, the top one to lean it and the side one to turn it, or type the numbers. Nothing is cut while you place it. Make or fit the garment to cut it, or, once the garment is there, press Cut again: that cuts the garment shown in a moment, without fitting it again. On the garment a blue line marks where it is cut and rings mark the magnets. Left at 0 the cut goes straight up and down through the garment's middle. Move slides it toward the back (front and back halves) or toward the <span class="cw">goose</span>'s left (left and right halves); a minus goes the other way. Turn swings it about the upright, counter-clockwise seen from above. Lean tips its top the way Move goes.</p>
+              </details>
+            </div>
+          </div>
         </div>
 
-        <div class="step">
-          <h2><span class="n">3</span>Make</h2>
+        <div class="step make-bar">
           <div class="actions">
-            <button id="make-shirt" class="primary">Make shirt</button>
-            <button id="wrap-garment" disabled title="Load a garment model first">Fit loaded model</button>
+            <button id="make-shirt" class="primary" data-for="shirt">Make shirt</button>
+            <button id="wrap-garment" class="primary" data-for="natural wrap" disabled title="Load a garment model first">Fit loaded model</button>
           </div>
           <p id="cloth-result" class="small"></p>
-          <p class="muted small">Export it on the right, or paint it on the Paint tab first.</p>
+          <p class="muted small" id="cloth-next">Export it on the right, or paint it on the Paint tab first.</p>
         </div>
       </section>
 
@@ -645,6 +708,12 @@
           <button id="focus" class="icon" title="Hide the character and frame the part" aria-pressed="false">Hide goose</button>
         </div>
       </div>
+      <div id="cut-knobs" class="hidden">
+        <button type="button" class="cut-knob" data-k="move" title="Drag to slide the cut" aria-label="Slide the cut">↔</button>
+        <button type="button" class="cut-knob" data-k="lean" title="Drag to lean the cut" aria-label="Lean the cut">⤡</button>
+        <button type="button" class="cut-knob" data-k="turn" title="Drag to turn the cut" aria-label="Turn the cut">↻</button>
+      </div>
+      <div id="cut-view" class="cut-view hidden" role="dialog" aria-label="The cut, flat"></div>
       <p id="status" class="status">Loading…</p>
     </section>
     <aside class="side right" aria-label="Export">

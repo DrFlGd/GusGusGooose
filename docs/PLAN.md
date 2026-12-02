@@ -312,6 +312,110 @@ them look broken:
   The axis runs through the neck, which low down is outside the body's
   section, so directions that meet no body stay empty (`bodyEnvelope`).
 
+**The cut on its own, magnets where they fit, and placing both by hand
+(Jerred, 2026-12-01, evening; 0.9.0).** After 0.8.0: "I get a single stl no
+matter what ... despite showing the cut plane it doesn't cut", "magnets
+should only be placed when the model has thick enough sections", "the count
+should be a target, perhaps a view that shows the cross section and I can
+place the magnets manually", "grab and drag the plane using controls on the
+goose", "the cut is being applied every move".
+
+- **The cut does not depend on the magnets.** `splitGarment` used to give
+  up, and hand back the whole garment, when it found no place for a magnet.
+  It now always trims the garment into two parts; only a cut that misses the
+  garment (an empty section, or a half of no volume) leaves it whole, and
+  says "NOT split". The result carries the cut's frame (`SplitCut`: `pivot`,
+  `across`, `rise`, `normal`), the section (`CutSection`) and the magnets as
+  placed (`SplitSite[]`).
+- **Where a magnet fits.** The section is taken flat: `u` along the level
+  line of the cut, `v` up it, from the cut's pivot (`cutPoint` goes back to
+  the world). `outline` is the wall where the cut goes through it. `room` is
+  where a disc's centre may be: the wall as it is at the cut and at the
+  pocket's depth plus 0.8 mm either side, drawn in by the disc's radius plus
+  0.6 mm. So a 3 mm disc needs 4.2 mm of wall (`magnetWall`), and a pocket
+  never breaks out of a face. `planSites` puts up to the count asked for on
+  each seam, spread along it and at least a disc and 2 mm apart, and drops a
+  place that would be far from its turn on the seam; the note says how many
+  were wanted and how many fit, and what a disc needs when none did.
+  *Add a round pad outside the wall* (`splitPads`) gives a thin wall a boss
+  to hold the magnet, as before but asked for.
+- **Magnets by hand.** `splitSites` is a list of `[u, v]` on the cut; each
+  is kept where it has room (or as a pad, with pads on) and the note counts
+  those left out. The app's *Show the cut flat* (`src/web/cut-view.ts`) draws
+  the wall, the room in green and the magnets: a click adds one, a click on
+  one takes it away, a drag moves it. A change of split direction clears
+  them; they are saved with a build.
+- **Cut again.** Every garment result holds a `CutKit` (`recut`): the whole
+  garment before the cut, the frame it was cut in, its hem and neck. The app
+  keeps it and cuts the garment shown again in a second or two, without
+  fitting it again (*Cut again*, the flat view's *Cut with these magnets*).
+  Moving the cut only moves the sheet: the loaded model's standing place is
+  measured once and remembered (`frameNow`), not on every change.
+- **In the view.** The sheet stays while the garment is split, with three
+  knobs: the middle slides the cut, the top leans it, the side turns it
+  (signs: Move grows along minus the normal, Lean takes the top that way,
+  Turn takes the side knob that way). On the garment a blue line marks the
+  cut and rings the magnets; *Show the two halves pulled apart* draws them
+  18 mm apart in two shades.
+- **Files.** The 3MF's two objects are set 12 mm apart along the level part
+  of the cut's normal, so a slicer shows two pieces. On the desktop the two
+  STL files come from one Save dialog (`export_file` remembers the folder,
+  `export_beside` writes the second there; the second dialog used to open
+  with no parent window and could sit behind the app).
+- **The film under a thick model in form fit.** A model whose inside is a
+  bore with a closed bottom that is not flat kept a sliver of that bottom
+  after the floor was cut off (the 100 mm hoodie's flat plate under the
+  chest). The natural fit now walks each direction top down and takes what
+  is left of an inner floor back to the wall line (to the body's outline in
+  form fit, right through in the lowest 3 mm), in both fits.
+
+**A coat cut for another body (Jerred, 2026-12-01).** The raincoat stands
+18 to 26 mm off the chest: it is made for a chest 30 mm in front of its
+neck, the goose's is 8 to 15 mm, and the natural fit keeps the model's shape
+and never draws a wall in. *Shift its axis* y -22 puts its front on the
+chest by hand.
+
+**Drawing loose fabric in (Jerred, 2026-12-01, night).** `drawIn` (mm, 0 =
+never), `drawWhere` (`front`, fading out between 70 and 120 degrees off the
+way the goose faces, or `all`) and `drawEase` (1 mm) in the natural fit. The
+push field becomes signed: where the model's inside stands off the seat, the
+wall moves in by what is free there (inside to the ease off the seat, outside
+to a wall's thickness off it), capped at the limit, zero wherever the body
+needs room or no body lies that way. The field is the least over the blur's
+reach and then blurred, so it never exceeds what is free; places with no
+garment take the value of the nearest garment above or below, so the hem and
+collar edges come in with their wall. A move inward is eased over a reach
+longer than itself, so nothing crosses the axis. The seat is the one that
+drops on, so a drawn-in garment still goes on, except that with the collar
+that tilts on nothing has checked the head against the smaller neck hole: the
+notes say so unless the garment is split. On the raincoat the front goes from
+18 to 26 mm off the chest to 2 to 5 mm.
+
+**The Clothing tab in groups (Jerred, 2026-12-01, night).** "Can you make
+the UI more intuitive? Potentially adding tabs with settings grouped to help
+with the wall of settings ... we may add more settings/features."
+
+- Step 1 chooses what is made (`clothMode`: a shirt made here, or the loaded
+  model; loading a model chooses the second, clearing it the first, and
+  `makeGarment` sets it, so a saved build opens in its own). Step 2 shows one
+  group of settings at a time (`clothGroup`): Shape or Fit, Neck, Fabric
+  (shirt), Adjust (model), Split.
+- A field says what it is for with `data-for="shirt natural wrap"` (any of
+  the three); `updateClothPanel` hides the rest (`.not-for`). A new setting
+  goes into the group it belongs to with its `data-for`, and a new group is
+  one more button in `#cloth-groups` and one `.cloth-group`.
+- Explanations live in `details.help` at the foot of a group, closed. Option
+  texts are short; what they left out is in the help.
+- The make bar (`.make-bar`) is sticky at the bottom of the column, with the
+  one button for what is being made and the result.
+- Every input kept its id, so saved builds read and write the same fields.
+  The hem and neck rings hide for a naturally fitted model, which does not
+  use them; the split's fields hide until a split is chosen.
+- The run-throughs reach a control through its group's tab, as by hand
+  (`GROUPS` in `scripts/natural-smoke.mjs`).
+- Not done: the Accessory tab keeps its numbered steps; the same pattern
+  fits it if it grows.
+
 A model loaded on the Clothing tab is a garment: no puck is added under it
 (the puck was being fitted along with it), the status says what to do next
 there, and the Positions list and magnet markers are hidden on that tab.

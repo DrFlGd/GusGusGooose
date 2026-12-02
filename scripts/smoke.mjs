@@ -282,10 +282,30 @@ await page.screenshot({ path: join(out, '6-imported-dome.png') });
 
 // clothing: a shirt, then the dome wrapped as a garment
 await page.click('.tabs button[data-tab="clothing"]');
+// the Clothing tab makes one thing at a time, and shows its settings a group at a time
+const making = (mode) => page.click(`#cloth-mode [data-mode="${mode}"]`);
+const group = (name) => page.click(`#cloth-groups [data-group="${name}"]`);
+// a model is loaded, so the tab opens ready to fit it: only that button shows, with the model's own groups of settings
+const shows = () => page.evaluate(() => ({
+  buttons: ['make-shirt', 'wrap-garment'].filter((id) => document.getElementById(id).offsetParent),
+  groups: [...document.querySelectorAll('#cloth-groups button')].filter((b) => b.offsetParent).map((b) => b.innerText.trim()),
+  fields: ['cloth-hem', 'cloth-fit', 'nat-size', 'cloth-thick', 'cloth-neckline', 'cloth-split'].filter((id) => document.getElementById(id).offsetParent),
+}));
+const forModel = await shows();
+console.log('7a.', JSON.stringify(forModel));
+if (forModel.buttons.join() !== 'wrap-garment' || forModel.groups.join() !== 'Fit,Neck,Adjust,Split' || forModel.fields.join() !== 'cloth-fit,nat-size,cloth-thick') throw new Error('the Clothing tab does not show a loaded model its own settings');
+await making('shirt');
+const forShirt = await shows();
+console.log('7a.', JSON.stringify(forShirt));
+if (forShirt.buttons.join() !== 'make-shirt' || forShirt.groups.join() !== 'Shape,Neck,Fabric,Split' || forShirt.fields.join() !== 'cloth-hem,cloth-thick') throw new Error('the Clothing tab does not show a shirt its own settings');
+await group('neck');
+if ((await shows()).fields.join() !== 'cloth-neckline') throw new Error('the Neck group does not show the neckline');
+await group('fit');
 await page.click('#make-shirt');
 await page.waitForFunction(() => document.getElementById('cloth-result').textContent.startsWith('Done'), null, { timeout: 120000 });
 console.log('7.', await page.locator('#cloth-result').textContent());
 await page.screenshot({ path: join(out, '7-shirt.png') });
+await making('model');
 await page.click('#wrap-garment');
 await page.waitForFunction(() => document.getElementById('cloth-result').textContent.startsWith('Done') && !document.getElementById('cloth-result').textContent.includes('shirt'), null, { timeout: 120000 }).catch(() => {});
 await page.waitForFunction(() => !document.getElementById('wrap-garment').disabled, null, { timeout: 120000 });
@@ -293,10 +313,13 @@ console.log('7b.', await status(), '|', await page.locator('#cloth-result').text
 await page.screenshot({ path: join(out, '7b-wrapped.png') });
 const [clothDl] = await Promise.all([page.waitForEvent('download', { timeout: 30000 }), page.click('#export-fitted')]);
 console.log('7c. exported', clothDl.suggestedFilename());
-// a split, form-fitting shirt: two halves with magnet pockets, exported as two files (the controls sit in a closed details)
-await page.evaluate(() => { for (const d of document.querySelectorAll('#tab-clothing details')) d.open = true; });
-await page.selectOption('#cloth-split', 'sides');
+// a split, form-fitting shirt: two halves with magnet pockets, exported as two files
+await making('shirt');
 await page.check('#cloth-form-fit');
+await group('split');
+if (await page.locator('#cloth-split-magnets').isVisible()) throw new Error('the magnet fields show before a split is chosen');
+await page.selectOption('#cloth-split', 'sides');
+if (!(await page.locator('#cloth-split-magnets').isVisible())) throw new Error('the magnet fields do not show once a split is chosen');
 await page.click('#make-shirt');
 await page.waitForFunction(() => document.getElementById('cloth-result').textContent.includes('split into 2 halves'), null, { timeout: 120000 });
 console.log('7d.', await page.locator('#cloth-result').textContent());
@@ -310,6 +333,7 @@ await new Promise((r) => setTimeout(r, 1500));
 console.log('7e. exported halves', halves.join(', '));
 if (halves.length !== 2) throw new Error(`expected two half files, got ${halves.length}`);
 await page.selectOption('#cloth-split', 'none');
+await group('fit');
 await page.uncheck('#cloth-form-fit');
 // clear: the loaded model and the garment go, the wrap and paint buttons lock, and the Clear buttons go quiet
 await page.click('#clear-cloth');

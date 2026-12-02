@@ -114,6 +114,10 @@ export interface GarmentOptions {
   splitMove?: number;
   splitTurn?: number;
   splitLean?: number;
+  /** add a round pad outside the wall where it is too thin for a magnet, instead of leaving the magnet out */
+  splitPads?: boolean;
+  /** the magnets placed by hand, as [u, v] on the cut (see `cutPoint`); left out, they are placed by `planSites` */
+  splitSites?: [number, number][];
 }
 
 export const DEFAULT_GARMENT: GarmentOptions = {
@@ -344,7 +348,20 @@ export interface GarmentResult {
   parts?: ManifoldT[];
   /** the cut between the halves (see `halvesOfMesh`) */
   splitPlane?: SplitPlane;
+  /** what cutting it again (another place, other magnets) needs, without making the garment again */
+  recut?: CutKit;
   warnings: string[];
+}
+
+/** A garment before it is cut and the frame its cut is placed in, with the cut, its section and its magnets when it has been cut. */
+export interface CutKit {
+  whole: ManifoldT;
+  frame: Pick<Cavity, 'centre' | 'front' | 'shear'>;
+  hem: number;
+  neck: number;
+  cut?: SplitCut;
+  section?: CutSection;
+  sites?: SplitSite[];
 }
 
 /** Per-sample max of two profiles on the same grid. */
@@ -520,14 +537,8 @@ async function orient(m: IndexedMesh): Promise<ManifoldT> {
   return toManifold({ positions: m.positions, triangles: tri });
 }
 
-/**
- * Cuts a finished garment (goose frame) in two along a plane through the
- * leaned axis, with disc-magnet pockets facing each other across each seam.
- * Where the wall is thinner than the magnet needs, a round pad is added on
- * the outside of the seam first.
- */
-/** A cut plane as it is placed: `normal · p = offset`, with the point it turns and leans about and its two directions. */
-export interface SplitCut extends SplitPlane { pivot: [number, number, number]; across: [number, number, number]; up: [number, number, number] }
+/** A cut plane as it is placed: `normal · p = offset`, with the point it turns and leans about and its directions (`across` level and `rise` up the cut, square to each other; `up` the way the garment's axis runs in it). */
+export interface SplitCut extends SplitPlane { pivot: [number, number, number]; across: [number, number, number]; up: [number, number, number]; rise: [number, number, number] }
 
 /**
  * Where a garment is cut in two. Left as it is, the cut holds the garment's axis and runs front to back ('sides':
@@ -550,74 +561,170 @@ export function splitCut(cav: Pick<Cavity, 'centre' | 'front' | 'shear'>, o: Pic
   const up = unit([0, 1, 2].map((a) => Math.cos(lean) * axis[a] - Math.sin(lean) * plain[a]));
   const normal = unit(cross(across, up));
   const move = Number.isFinite(o.splitMove) ? o.splitMove! : 0;
-  return { normal, offset: normal[0] * pivot[0] + normal[1] * pivot[1] + normal[2] * pivot[2] - move, pivot: [pivot[0] - move * normal[0], pivot[1] - move * normal[1], pivot[2] - move * normal[2]], across, up };
+  return { normal, offset: normal[0] * pivot[0] + normal[1] * pivot[1] + normal[2] * pivot[2] - move, pivot: [pivot[0] - move * normal[0], pivot[1] - move * normal[1], pivot[2] - move * normal[2]], across, up, rise: unit(cross(normal, across)) };
 }
 
-async function splitGarmentWork(solid: ManifoldT, cav: Pick<Cavity, 'centre' | 'front' | 'shear'>, o: GarmentOptions, warnings: string[]): Promise<{ solid: ManifoldT; parts: ManifoldT[]; plane?: SplitPlane }> {
-  const { Manifold, CrossSection } = await manifold();
-  const cut = splitCut(cav, o);
-  const n: number[] = cut.normal, d = cut.offset;
-  const p0 = [cav.centre[0], cav.centre[1], cav.shear.z0];
-  const D = o.splitMagnetDiameter ?? 3, T = o.splitMagnetThickness ?? 1, M = Math.max(0, Math.round(o.splitMagnets ?? 3));
-  const need = D + 1.2; // wall needed to hold a pocket with 0.6 mm either side
-  type Site = { x: number; y: number; z: number; out: [number, number]; thick: number; side: number };
-  const nh = Math.hypot(n[0], n[1]), t = [-n[1] / nh, n[0] / nh]; // horizontal direction in the plane
-  // every wall crossing of the plane, at heights 1.5 mm apart: a seam is one side's run of crossings
-  const crossings: Site[] = [];
-  for (let z = o.hem + 1; z <= o.neck - 1; z += 1.5) {
-    // the cut's line at this height, about the point of it nearest the garment's axis
-    const ax = p0[0] + cav.shear.sx * (z - cav.shear.z0), ay = p0[1] + cav.shear.sy * (z - cav.shear.z0);
-    const off = (d - n[2] * z - n[0] * ax - n[1] * ay) / (nh * nh);
-    const px = ax + off * n[0], py = ay + off * n[1];
-    const strip = CrossSection.square([400, 0.4], true).rotate((Math.atan2(t[1], t[0]) * 180) / Math.PI).translate([px, py]);
-    for (const poly of solid.slice(z).intersect(strip).toPolygons() as [number, number][][]) {
-      const c = polygonCentroid(poly);
-      if (c.area < 0.05) continue;
-      let lo = Infinity, hi = -Infinity;
-      for (const [x, y] of poly) { const s = (x - px) * t[0] + (y - py) * t[1]; lo = Math.min(lo, s); hi = Math.max(hi, s); }
-      const side = (c.x - px) * t[0] + (c.y - py) * t[1] >= 0 ? 1 : -1;
-      crossings.push({ x: c.x, y: c.y, z, out: [t[0] * side, t[1] * side], thick: hi - lo, side });
-    }
+/** A place on the cut, `u` mm across it and `v` mm up it from the point it turns about, as a point of the garment. */
+export function cutPoint(cut: Pick<SplitCut, 'pivot' | 'across' | 'rise'>, u: number, v: number): [number, number, number] {
+  return [0, 1, 2].map((a) => cut.pivot[a] + u * cut.across[a] + v * cut.rise[a]) as [number, number, number];
+}
+
+/** A magnet on the cut: where its centre is (see `cutPoint`), and whether it sits in a pad added outside a thin wall. */
+export interface SplitSite { u: number; v: number; pad?: boolean }
+
+/** The garment on its cut, flat: loops of [u, v] in mm (holes wound the other way). */
+export interface CutSection {
+  /** the garment's wall where the cut goes through it */
+  outline: [number, number][][];
+  /** where the centre of a magnet can be: the wall holds its pocket there with 0.6 mm round it and behind it, in both halves */
+  room: [number, number][][];
+}
+
+/** Whether a point is inside loops as `toPolygons` gives them (holes count as outside). */
+export function insideLoops(loops: [number, number][][], x: number, y: number): boolean {
+  let inside = false;
+  for (const loop of loops) for (let i = 0, j = loop.length - 1; i < loop.length; j = i++) {
+    const [xi, yi] = loop[i], [xj, yj] = loop[j];
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
   }
-  // M pockets spread evenly over each seam's height, with D clear of its ends
-  const sites: Site[] = [];
-  for (const side of [1, -1]) {
-    const seam = crossings.filter((c) => c.side === side).sort((a, b) => a.z - b.z);
+  return inside;
+}
+
+/** The stretches of the line v = `v` that lie inside the loops, as [from, to] in u. */
+function spansAt(loops: [number, number][][], v: number): [number, number][] {
+  const xs: number[] = [];
+  for (const loop of loops) for (let i = 0, j = loop.length - 1; i < loop.length; j = i++) {
+    const [xi, yi] = loop[i], [xj, yj] = loop[j];
+    if (yi > v !== yj > v) xs.push(((xj - xi) * (v - yi)) / (yj - yi) + xi);
+  }
+  xs.sort((a, b) => a - b);
+  const out: [number, number][] = [];
+  for (let i = 0; i + 1 < xs.length; i += 2) out.push([xs[i], xs[i + 1]]);
+  return out;
+}
+
+/** The wall a magnet of diameter `D` needs across it: its pocket and 0.6 mm either side. */
+export const magnetWall = (D: number) => D + 1.2;
+
+/**
+ * Where the magnets of a cut go when they are not placed by hand: up to `count` on each side of the garment's axis,
+ * spread over the height of what can hold one. Only `room` can (the wall is thick enough there); with `pads`, anywhere
+ * on the wall can, a pad being added where it is thin.
+ */
+export function planSites(section: CutSection, count: number, D: number, pads = false): SplitSite[] {
+  const sites: SplitSite[] = [];
+  const M = Math.max(0, Math.round(count));
+  if (!M) return sites;
+  const loops = pads ? section.outline : section.room;
+  let lo = Infinity, hi = -Infinity;
+  for (const loop of loops) for (const [, v] of loop) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  if (!(hi > lo)) return sites;
+  // at each height, the widest stretch on each side: its middle is where a magnet has the most wall round it
+  type Spot = { u: number; v: number; wide: number; from: number; to: number };
+  const spots: Record<1 | -1, Spot[]> = { 1: [], [-1]: [] };
+  for (let v = lo + 0.25; v < hi; v += 0.5) {
+    const best: Partial<Record<1 | -1, Spot>> = {};
+    for (const [a, b] of spansAt(loops, v)) {
+      const side = (a + b) / 2 >= 0 ? 1 : -1;
+      if (b - a > (best[side]?.wide ?? 0.2)) best[side] = { u: (a + b) / 2, v, wide: b - a, from: a, to: b };
+    }
+    for (const side of [1, -1] as const) if (best[side]) spots[side].push(best[side]!);
+  }
+  const apart = D + 2;
+  for (const side of [1, -1] as const) {
+    const seam = spots[side];
     if (!seam.length) continue;
-    const zLo = seam[0].z + D, zHi = seam[seam.length - 1].z - D;
+    const bottom = seam[0].v, top = seam[seam.length - 1].v, inset = pads ? D : Math.min(D / 2, (top - bottom) / 4);
+    const chosen: Spot[] = [];
     for (let j = 0; j < M; j++) {
-      const want = M === 1 ? (zLo + zHi) / 2 : zLo + ((zHi - zLo) * j) / (M - 1);
-      let best = seam[0];
-      for (const c of seam) if (Math.abs(c.z - want) < Math.abs(best.z - want)) best = c;
-      if (!sites.some((s) => s.side === side && Math.abs(s.z - best.z) < D)) sites.push(best);
+      const want = M === 1 ? (bottom + top) / 2 : bottom + inset + ((top - bottom - 2 * inset) * j) / (M - 1);
+      let pick: Spot | null = null;
+      for (const s of seam) {
+        if (chosen.some((c) => Math.hypot(c.u - s.u, c.v - s.v) < apart)) continue;
+        if (!pick || Math.abs(s.v - want) < Math.abs(pick.v - want)) pick = s;
+      }
+      // a place far from where it was wanted is one the seam has no room for: the count is a target, not a must
+      if (pick && Math.abs(pick.v - want) <= Math.max(apart, (top - bottom) / (2 * M))) chosen.push(pick);
+    }
+    for (const s of chosen.sort((a, b) => a.v - b.v)) {
+      if (!pads || insideLoops(section.room, s.u, s.v)) { sites.push({ u: s.u, v: s.v }); continue; }
+      // a pad on the outside of a thin wall, its inner face flush with the wall's
+      const padD = magnetWall(D) + 0.4;
+      sites.push({ u: side > 0 ? s.from + padD / 2 : s.to - padD / 2, v: s.v, pad: true });
     }
   }
-  if (!sites.length) { warnings.push('no wall crossed the cut plane; the garment was not split'); return { solid, parts: [solid] }; }
-  const pads: ManifoldT[] = [], pockets: ManifoldT[] = [];
-  let padded = 0;
-  const alongN = (m: ManifoldT) => {
-    // a cylinder built along +z, turned onto the plane normal
-    const yaw = (Math.atan2(n[1], n[0]) * 180) / Math.PI, pitch = (Math.acos(Math.max(-1, Math.min(1, n[2]))) * 180) / Math.PI;
-    return m.rotate([0, pitch, 0]).rotate([0, 0, yaw]);
-  };
-  for (const s of sites) {
-    let [x, y] = [s.x, s.y];
-    if (s.thick < need) {
-      // a pad on the outside: its inner face flush with the wall's inner face
-      const padD = need + 0.4;
-      x = s.x - s.out[0] * (s.thick / 2) + s.out[0] * (padD / 2);
-      y = s.y - s.out[1] * (s.thick / 2) + s.out[1] * (padD / 2);
-      pads.push(alongN(Manifold.cylinder(2 * (T + 0.2) + 1.6, padD / 2, padD / 2, 32, true)).translate(x, y, s.z));
-      padded++;
+  return sites;
+}
+
+/** The garment on a cut, flat in the cut's own frame, and where on it a `D` x `T` mm disc can be let in. */
+async function cutSectionWork(solid: ManifoldT, cut: SplitCut, D: number, T: number): Promise<CutSection> {
+  await manifold();
+  const { across: u, rise: v, normal: w, pivot: p } = cut;
+  const dot = (a: number[]) => a[0] * p[0] + a[1] * p[1] + a[2] * p[2];
+  const flat = solid.transform([u[0], v[0], w[0], 0, u[1], v[1], w[1], 0, u[2], v[2], w[2], 0, -dot(u), -dot(v), -dot(w), 1]);
+  const wall = flat.slice(0);
+  // a pocket goes T + 0.2 into each half: the wall has to be there that deep, and 0.6 mm behind it
+  const deep = T + 0.8;
+  const room = wall.intersect(flat.slice(deep)).intersect(flat.slice(-deep)).offset(-(D / 2 + 0.6), 'Round', 2, 24);
+  return { outline: wall.simplify(0.02).toPolygons() as [number, number][][], room: room.simplify(0.02).toPolygons() as [number, number][][] };
+}
+/** See `cutSectionWork`: for showing a cut before it is made. */
+export function cutSection(...a: Parameters<typeof cutSectionWork>): ReturnType<typeof cutSectionWork> { return scoped(() => cutSectionWork(...a)) as ReturnType<typeof cutSectionWork>; }
+
+/** What a split gives: the garment with its pockets (uncut), the halves, and the cut with its section and magnets. */
+export interface SplitResult {
+  solid: ManifoldT;
+  parts: ManifoldT[];
+  /** the cut between the two halves; missing when the garment was not cut in two */
+  plane?: SplitPlane;
+  cut?: SplitCut;
+  section?: CutSection;
+  sites?: SplitSite[];
+}
+
+/**
+ * Cuts a finished garment (goose frame) in two along `splitCut`'s plane. The cut never waits on the magnets: the
+ * garment is cut wherever the plane goes through it. Disc-magnet pockets then face each other across the cut, up to
+ * `splitMagnets` on each side of the axis and only where the wall is thick enough to hold one (`splitPads` adds a
+ * round pad outside a thinner wall instead), or exactly where `splitSites` puts them.
+ */
+async function splitGarmentWork(solid: ManifoldT, cav: Pick<Cavity, 'centre' | 'front' | 'shear'>, o: GarmentOptions, warnings: string[]): Promise<SplitResult> {
+  const { Manifold } = await manifold();
+  const cut = splitCut(cav, o);
+  const n = cut.normal, d = cut.offset, back = n.map((v) => -v) as [number, number, number];
+  const D = o.splitMagnetDiameter ?? 3, T = o.splitMagnetThickness ?? 1, M = Math.max(0, Math.round(o.splitMagnets ?? 3));
+  const missed = (): SplitResult => { warnings.push('NOT split: the cut misses the garment. Move the cut onto it'); return { solid, parts: [solid], cut }; };
+  const whole = solid;
+  const section = await cutSectionWork(whole, cut, D, T);
+  if (!section.outline.length) return missed();
+  const pads = !!o.splitPads, need = magnetWall(D), padD = need + 0.4;
+  let sites: SplitSite[], left = 0;
+  if (o.splitSites) {
+    // placed by hand: each stays where it was put, if the wall can hold it there (or a pad may be added)
+    sites = [];
+    for (const [u, v] of o.splitSites) {
+      if (insideLoops(section.room, u, v)) sites.push({ u, v });
+      else if (pads && insideLoops(section.outline, u, v)) sites.push({ u, v, pad: true });
+      else left++;
     }
-    pockets.push(alongN(Manifold.cylinder(2 * (T + 0.2), (D + 0.3) / 2, (D + 0.3) / 2, 32, true)).translate(x, y, s.z));
+  } else sites = planSites(section, M, D, pads);
+  if (sites.length) {
+    // built flat on the cut, then stood where the cut is
+    const stand = (m: ManifoldT) => m.transform([...cut.across, 0, ...cut.rise, 0, ...n, 0, ...cut.pivot, 1]);
+    const padded = sites.filter((s) => s.pad);
+    if (padded.length) solid = solid.add(stand(Manifold.union(padded.map((s) => Manifold.cylinder(2 * (T + 0.2) + 1.6, padD / 2, padD / 2, 32, true).translate(s.u, s.v, 0)))));
+    solid = solid.subtract(stand(Manifold.union(sites.map((s) => Manifold.cylinder(2 * (T + 0.2), (D + 0.3) / 2, (D + 0.3) / 2, 32, true).translate(s.u, s.v, 0)))));
   }
-  if (pads.length) solid = solid.add(Manifold.union(pads));
-  solid = solid.subtract(Manifold.union(pockets));
-  const parts = [solid.trimByPlane(n as [number, number, number], d), solid.trimByPlane(n.map((v) => -v) as [number, number, number], -d)].filter((m) => m.volume() > 1);
-  warnings.push(`split into ${parts.length} halves with ${sites.length} magnet pockets for ${D} x ${T} mm discs${padded ? ` (${padded} on pads where the wall is under ${need.toFixed(1)} mm)` : ''}`);
-  if (parts.length !== 2) return { solid, parts };
-  return { solid, parts, plane: { normal: n as [number, number, number], offset: d } };
+  const parts = [solid.trimByPlane(n, d), solid.trimByPlane(back, -d)];
+  if (parts.some((m) => m.volume() <= 1)) { solid = whole; return missed(); }
+  const padded = sites.filter((s) => s.pad).length;
+  let note = `split into 2 halves with ${sites.length || 'no'} magnet pocket${sites.length === 1 ? '' : 's'}${sites.length ? ` for ${D} x ${T} mm discs` : ''}`;
+  if (padded) note += ` (${padded} on pads where the wall is under ${need.toFixed(1)} mm)`;
+  if (o.splitSites) { if (left) note += `; ${left} placed by hand ${left === 1 ? 'was' : 'were'} left out, the wall being too thin there`; }
+  else if (M && !sites.length) note += `: the wall at the cut is nowhere the ${need.toFixed(1)} mm a ${D} mm disc needs. Use smaller discs, a thicker wall, or pads`;
+  else if (sites.length < 2 * M) note += ` (${2 * M} wanted; the wall is thick enough in fewer places)`;
+  warnings.push(note);
+  return { solid, parts, plane: { normal: n, offset: d }, cut, section, sites };
 }
 
 /**
@@ -792,7 +899,12 @@ async function contourGarmentWork(goose: ManifoldT, opts: Partial<GarmentOptions
   let parts: ManifoldT[] | undefined;
   if (o.formFit && (o.split ?? 'none') === 'none') warnings.push('a form-fitting garment cannot slide on; split it to wear it');
   let splitPlane: SplitPlane | undefined;
-  if (o.split && o.split !== 'none') ({ solid, parts, plane: splitPlane } = await splitGarment(solid, cav, o, warnings));
+  const recut: CutKit = { whole: solid, frame: { centre: cav.centre, front: cav.front, shear: cav.shear }, hem: o.hem, neck: o.neck };
+  if (o.split && o.split !== 'none') {
+    const cutting = await splitGarment(solid, cav, o, warnings);
+    ({ solid, parts, plane: splitPlane } = cutting);
+    Object.assign(recut, { cut: cutting.cut, section: cutting.section, sites: cutting.sites });
+  }
   const result = splitPlane && parts ? meshOfHalves(parts).mesh : fromManifold(solid);
   // stripes: paint by height band
   let faceMaterial: Uint8Array | undefined;
@@ -810,7 +922,7 @@ async function contourGarmentWork(goose: ManifoldT, opts: Partial<GarmentOptions
   const holeW = 2 * Math.max(...cav.hole), headW = 2 * Math.max(...cav.headProjection);
   const tight = cav.hole.some((h, i) => h < cav.headProjection[i] + o.clearance - 1e-6);
   const note = dropsOn(o.collar) ? 'drops straight on' : tight ? 'goes on tilted, beak first through the neckline' : 'drops straight on';
-  return { mesh: result, solid, faceMaterial, centre: cav.centre, inner: cav.inner, parts, splitPlane, warnings: [...warnings, `collar up to ${holeW.toFixed(0)} mm across (head and beak project ${headW.toFixed(0)} mm): ${note}`] };
+  return { mesh: result, solid, faceMaterial, centre: cav.centre, inner: cav.inner, parts, splitPlane, recut, warnings: [...warnings, `collar up to ${holeW.toFixed(0)} mm across (head and beak project ${headW.toFixed(0)} mm): ${note}`] };
 }
 
 export interface WrapOptions extends GarmentOptions {
@@ -1135,9 +1247,14 @@ async function wrapGarmentWork(garment: ManifoldT, goose: ManifoldT, opts: Parti
   let parts: ManifoldT[] | undefined;
   if (o.formFit && (o.split ?? 'none') === 'none') warnings.push('a form-fitting garment cannot slide on; split it to wear it');
   let splitPlane: SplitPlane | undefined;
-  if (o.split && o.split !== 'none') ({ solid: result, parts, plane: splitPlane } = await splitGarment(result, cav, o, warnings));
+  const recut: CutKit = { whole: result, frame: { centre: cav.centre, front: cav.front, shear: cav.shear }, hem: o.hem, neck: o.neck };
+  if (o.split && o.split !== 'none') {
+    const cutting = await splitGarment(result, cav, o, warnings);
+    ({ solid: result, parts, plane: splitPlane } = cutting);
+    Object.assign(recut, { cut: cutting.cut, section: cutting.section, sites: cutting.sites });
+  }
   const out = splitPlane && parts ? meshOfHalves(parts, o.tags) : o.tags ? fromManifoldTagged(result, o.tags.firstID, o.tags.count, o.tags.fallback ?? 0) : { mesh: fromManifold(result), faceMaterial: undefined };
-  return { mesh: out.mesh, faceMaterial: out.faceMaterial, solid: result, centre: [inner.cx, inner.cy], inner, parts, splitPlane, warnings, mode };
+  return { mesh: out.mesh, faceMaterial: out.faceMaterial, solid: result, centre: [inner.cx, inner.cy], inner, parts, splitPlane, recut, warnings, mode };
 }
 
 // each of these runs in a scope of its own, so the engine's memory for what it made on the way is given back (see scoped in fit.ts)

@@ -10,6 +10,7 @@ mod place;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::{AppHandle, Manager};
@@ -136,12 +137,61 @@ async fn export_file(app: AppHandle, request: Request<'_>) -> Result<Option<Stri
     if !ext.is_empty() {
         dialog = dialog.add_filter(ext.to_uppercase(), &[ext.as_str()]);
     }
+    // the dialog belongs to the app's window, so it opens in front of it and not behind
+    if let Some(window) = app.get_webview_window("main") {
+        dialog = dialog.set_parent(&window);
+    }
     let Some(picked) = dialog.blocking_save_file() else {
         return Ok(None);
     };
     let path = picked.into_path().map_err(|e| e.to_string())?;
     fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    // files that belong with this one go beside it (export_beside)
+    *app.state::<ExportDir>().0.lock().map_err(|e| e.to_string())? = path.parent().map(Path::to_path_buf);
     Ok(Some(path.display().to_string()))
+}
+
+/// The folder of the last export saved through the Save dialog.
+#[derive(Default)]
+struct ExportDir(Mutex<Option<PathBuf>>);
+
+/// Saves an export (the body) beside the last one saved through the Save
+/// dialog, under the plain file name in the `x-name` header: the second half
+/// of a split garment goes with the first, without a second dialog.
+#[tauri::command]
+async fn export_beside(app: AppHandle, request: Request<'_>) -> Result<String, String> {
+    let name = request
+        .headers()
+        .get("x-name")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.to_string())
+        .unwrap_or_default();
+    if !plain_file_name(&name) {
+        return Err(format!("{name:?} is not a file name"));
+    }
+    let InvokeBody::Raw(bytes) = request.body() else {
+        return Err("expected the file's bytes".into());
+    };
+    let dir = app
+        .state::<ExportDir>()
+        .0
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone()
+        .ok_or("nothing has been saved yet to put this beside")?;
+    let path = dir.join(&name);
+    fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path.display().to_string())
+}
+
+/// A file name and nothing else: no folders, no drive, not hidden.
+fn plain_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 200
+        && !name.starts_with('.')
+        && !name.ends_with('.')
+        && !name.ends_with(' ')
+        && !name.chars().any(|c| matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control())
 }
 
 /// Where the library is and could be, for the Settings dialog.
@@ -229,6 +279,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(Place::default())
+        .manage(ExportDir::default())
         .invoke_handler(tauri::generate_handler![
             library_dir,
             library_list,
@@ -236,6 +287,7 @@ pub fn run() {
             library_write,
             library_remove,
             export_file,
+            export_beside,
             library_info,
             library_pick_folder,
             library_set_dir,
@@ -247,7 +299,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::inside;
+    use super::{inside, plain_file_name};
     use std::path::Path;
 
     #[test]
@@ -256,6 +308,16 @@ mod tests {
         assert_eq!(inside(root, "abc/meta.json").unwrap(), Path::new("/lib/abc/meta.json"));
         for bad in ["", "../x", "a/../b", "/etc/passwd", "a//b", ".hidden", "a/b c", "a\\b"] {
             assert!(inside(root, bad).is_err(), "{bad} should be refused");
+        }
+    }
+
+    #[test]
+    fn a_file_beside_another_is_a_plain_name() {
+        for good in ["shirt.fitted.b.stl", "my hoodie (2).b.stl"] {
+            assert!(plain_file_name(good), "{good} should be taken");
+        }
+        for bad in ["", "..", "../x.stl", "a/b.stl", "a\\b.stl", "C:x.stl", ".hidden", "x.", "x ", "a\nb"] {
+            assert!(!plain_file_name(bad), "{bad:?} should be refused");
         }
     }
 }

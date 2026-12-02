@@ -109,7 +109,8 @@ test('the axis leans to the neck, and the preview frame lands the model between 
 
 test('a split form-fit shirt comes as two halves with magnet pockets', async () => {
   const goose = await bird();
-  const g = await contourGarment(goose, { hem: 25, neck: 65, thickness: 1.5, clearance: 0.4, formFit: true, split: 'sides', splitMagnets: 2 });
+  // its wall is 1.5 mm, too thin for a 3 mm disc: the magnets sit in pads here
+  const g = await contourGarment(goose, { hem: 25, neck: 65, thickness: 1.5, clearance: 0.4, formFit: true, split: 'sides', splitMagnets: 2, splitPads: true });
   assert.ok(g.parts && g.parts.length === 2, `parts: ${g.parts?.length}`);
   for (const p of g.parts!) assert.equal(p.status(), 'NoError');
   // the halves together are the whole, and no half crosses the cut plane (x = 0 for this bird, whose front is -y)
@@ -203,7 +204,8 @@ test('the cut of a split garment can be moved, turned and leaned', async () => {
 
   // on a garment: each half lies wholly on its own side of the cut, with its magnet pockets, wherever the cut is put
   const tube = Manifold.cylinder(40, 26, 26, 96, false).subtract(Manifold.cylinder(42, 22, 22, 96, false).translate(0, 0, -1));
-  const fit = (extra: object) => naturalFit(tube, goose, { size: 1, bottom: 30, floor: 0, split: 'front-back', ...extra });
+  // carved for the body, its wall is too thin for a magnet in places: pads keep the count the same wherever the cut goes
+  const fit = (extra: object) => naturalFit(tube, goose, { size: 1, bottom: 30, floor: 0, split: 'front-back', splitPads: true, ...extra });
   const straight = await fit({});
   for (const extra of [{ splitMove: 6 }, { splitLean: 20 }, { splitTurn: 30, splitMove: -4, splitLean: -10 }]) {
     const r = await fit(extra), what = JSON.stringify(extra);
@@ -222,4 +224,105 @@ test('the cut of a split garment can be moved, turned and leaned', async () => {
     if ('splitMove' in extra && extra.splitMove === 6 && !('splitTurn' in extra)) assert.ok(r.parts![0].volume() > straight.parts![0].volume() * 1.05, `moved toward the back, the front half is ${r.parts![0].volume()} against ${straight.parts![0].volume()}`);
   }
   assert.ok(Math.abs((await fit({ splitLean: 20 })).splitPlane!.normal[2] - Math.sin(Math.PI / 9)) < 1e-6);
+});
+
+test('a garment is cut in two whatever its magnets: none asked for, or a wall too thin to hold one', async () => {
+  const { naturalFit } = await import('../src/natural-fit.ts');
+  const { Manifold } = await manifold();
+  const goose = await bird();
+  // a tube with a 2 mm wall, and one with a 6 mm band round its lowest 12 mm; worn round the neck, where nothing of
+  // the bird reaches them, so they are cut as they are
+  const thin = Manifold.cylinder(30, 24, 24, 96, false).subtract(Manifold.cylinder(32, 22, 22, 96, false).translate(0, 0, -1));
+  const banded = Manifold.union([thin, Manifold.cylinder(12, 28, 28, 96, false).subtract(Manifold.cylinder(14, 22, 22, 96, false).translate(0, 0, -1))]);
+  const fit = (g: typeof thin, extra: object) => naturalFit(g, goose, { size: 1, bottom: 75, floor: 0, split: 'sides', ...extra });
+  const halves = (r: Awaited<ReturnType<typeof fit>>, what: string) => {
+    assert.equal(r.parts?.length, 2, `${what}: ${r.notes.join('; ')}`);
+    assert.ok(r.splitPlane, `${what}: no cut plane`);
+    assert.ok(r.parts!.every((p) => p.status() === 'NoError' && p.volume() > 100), what);
+  };
+  // no magnets asked for: still two halves, and nothing taken out of them
+  const none = await fit(banded, { splitMagnets: 0 });
+  halves(none, 'no magnets');
+  assert.ok(none.notes.some((n) => /split into 2 halves with no magnet pockets$/.test(n)), none.notes.join('; '));
+  assert.equal(none.recut.sites?.length, 0);
+  assert.ok(Math.abs(none.parts![0].volume() + none.parts![1].volume() - none.recut.whole.volume()) < 1);
+  // a wall too thin everywhere: two halves, no magnets, and the note says why
+  const bare = await fit(thin, { splitMagnets: 3 });
+  halves(bare, 'thin wall');
+  assert.equal(bare.recut.sites?.length, 0);
+  assert.ok(bare.notes.some((n) => /no magnet pockets: the wall at the cut is nowhere the 4\.2 mm a 3 mm disc needs/.test(n)), bare.notes.join('; '));
+  // pads put them in all the same
+  const padded = await fit(thin, { splitMagnets: 3, splitPads: true });
+  halves(padded, 'thin wall with pads');
+  assert.equal(padded.recut.sites?.length, 6);
+  assert.ok(padded.recut.sites!.every((m) => m.pad), 'every magnet of a thin wall sits in a pad');
+  assert.ok(padded.solid.volume() > bare.solid.volume() + 20, 'the pads add material');
+  // thick only in its band: the magnets go there and nowhere else, fewer than asked for, and each has wall round it
+  const some = await fit(banded, { splitMagnets: 4 });
+  halves(some, 'banded');
+  const sites = some.recut.sites!;
+  assert.ok(sites.length >= 2 && sites.length < 8, `${sites.length} magnets`);
+  assert.ok(some.notes.some((n) => /8 wanted; the wall is thick enough in fewer places/.test(n)), some.notes.join('; '));
+  const { cutPoint, insideLoops } = await import('../src/clothing.ts');
+  for (const m of sites) {
+    assert.ok(!m.pad);
+    assert.ok(cutPoint(some.recut.cut!, m.u, m.v)[2] < 75 + 12, `a magnet at height ${cutPoint(some.recut.cut!, m.u, m.v)[2]} is above the band`);
+    assert.ok(insideLoops(some.recut.section!.room, m.u, m.v));
+    // the disc and 0.5 mm round it are inside the wall
+    for (let a = 0; a < 12; a++) assert.ok(insideLoops(some.recut.section!.outline, m.u + 2 * Math.cos((a * Math.PI) / 6), m.v + 2 * Math.sin((a * Math.PI) / 6)), 'a magnet is nearer the wall\'s face than 0.5 mm');
+  }
+  // each pocket is cut into both halves: 2 x 1.2 mm deep, 3.3 mm across
+  const pocket = Math.PI * 1.65 * 1.65 * 2.4;
+  assert.ok(Math.abs(some.recut.whole.volume() - some.solid.volume() - sites.length * pocket) < 0.05 * sites.length * pocket, `pockets took ${some.recut.whole.volume() - some.solid.volume()} mm³ for ${sites.length}`);
+});
+
+test('magnets placed by hand go where they are put, and the garment can be cut again without fitting it again', async () => {
+  const { naturalFit } = await import('../src/natural-fit.ts');
+  const { splitGarment, cutSection, splitCut, planSites, insideLoops, DEFAULT_GARMENT } = await import('../src/clothing.ts');
+  const { Manifold } = await manifold();
+  const goose = await bird();
+  // a tube with a 6 mm wall round the neck, where nothing of the bird reaches it
+  const tube = Manifold.cylinder(30, 28, 28, 96, false).subtract(Manifold.cylinder(32, 22, 22, 96, false).translate(0, 0, -1));
+  const r = await naturalFit(tube, goose, { size: 1, bottom: 75, floor: 0, split: 'sides', splitMagnets: 2 });
+  const kit = r.recut;
+  assert.equal(kit.sites?.length, 4);
+  // the uncut garment is kept, with the frame of its cut: cutting it again gives the same halves
+  const o = { ...DEFAULT_GARMENT, hem: kit.hem, neck: kit.neck, split: 'sides' as const, splitMagnets: 2 };
+  const again = await splitGarment(kit.whole, kit.frame, o, []);
+  assert.equal(again.parts.length, 2);
+  assert.ok(Math.abs(again.parts[0].volume() - r.parts![0].volume()) < 0.5 && Math.abs(again.parts[1].volume() - r.parts![1].volume()) < 0.5);
+  assert.deepEqual(again.sites, kit.sites);
+  // by hand: one where the first was, one 5 mm down from the second, one in thin air (left out)
+  const [a, b] = kit.sites!;
+  const notes: string[] = [];
+  const hand = await splitGarment(kit.whole, kit.frame, { ...o, splitSites: [[a.u, a.v], [b.u, b.v - 5], [0, 0]] }, notes);
+  assert.equal(hand.parts.length, 2);
+  assert.deepEqual(hand.sites, [{ u: a.u, v: a.v }, { u: b.u, v: b.v - 5 }]);
+  assert.ok(notes.some((n) => /2 magnet pockets.*1 placed by hand was left out/.test(n)), notes.join('; '));
+  // no magnets by hand is no magnets, not the automatic ones
+  const bare = await splitGarment(kit.whole, kit.frame, { ...o, splitSites: [] }, []);
+  assert.equal(bare.sites?.length, 0);
+  assert.equal(bare.parts.length, 2);
+  // a cut that misses the garment says so and leaves it whole
+  const missed: string[] = [];
+  const off = await splitGarment(kit.whole, kit.frame, { ...o, splitMove: 60 }, missed);
+  assert.equal(off.parts.length, 1);
+  assert.equal(off.plane, undefined);
+  assert.ok(missed.some((n) => /NOT split/.test(n)), missed.join('; '));
+  // the section alone, for showing a cut: the wall on both sides of the axis, and room inside it
+  const section = await cutSection(kit.whole, splitCut(kit.frame, o), 3, 1);
+  assert.ok(section.outline.length >= 2 && section.room.length >= 2);
+  const span = (loops: [number, number][][]) => { let lo = Infinity, hi = -Infinity; for (const l of loops) for (const [u] of l) { lo = Math.min(lo, u); hi = Math.max(hi, u); } return [lo, hi]; };
+  const [wLo, wHi] = span(section.outline), [rLo, rHi] = span(section.room);
+  assert.ok(Math.abs(wHi - 28) < 0.3 && Math.abs(wLo + 28) < 0.3, `the wall runs from ${wLo} to ${wHi}`);
+  assert.ok(Math.abs(rHi - (28 - 2.1)) < 0.2 && Math.abs(rLo + (28 - 2.1)) < 0.2, `the room runs from ${rLo} to ${rHi}`);
+  // the count is a target: more magnets than the seam has room for gives as many as fit, 5 mm apart or more
+  const many = planSites(section, 40, 3);
+  assert.ok(many.length >= 8 && many.length < 16, `${many.length} magnets`);
+  for (const [i, m] of many.entries()) {
+    assert.ok(insideLoops(section.room, m.u, m.v));
+    for (const n of many.slice(i + 1)) assert.ok(Math.hypot(m.u - n.u, m.v - n.v) >= 5 - 1e-6, 'two magnets nearer than 5 mm');
+  }
+  assert.equal(planSites(section, 0, 3).length, 0);
+  assert.equal(planSites({ outline: section.outline, room: [] }, 3, 3).length, 0);
 });

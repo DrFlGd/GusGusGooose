@@ -25,7 +25,7 @@ import type { Manifold as ManifoldT } from 'manifold-3d';
 import { contours } from 'd3-contour';
 import type { IndexedMesh } from './stl.ts';
 import { fromManifold, fromManifoldTagged, manifold, scoped, scopedNow, toManifold, toManifoldTagged } from './fit.ts';
-import { bodyProfile, sweepDown, envelopeProfile, smoothProfile, maxProfile, offsetProfile, clipProfile, loftSolid, trimGarment, cavityProfile, radialExtents, smoothMesh, splitGarment, meshOfHalves, DEFAULT_GARMENT, type SplitPlane, type BodyProfile, type GarmentOptions, type WrapOptions } from './clothing.ts';
+import { bodyProfile, sweepDown, envelopeProfile, smoothProfile, maxProfile, offsetProfile, clipProfile, loftSolid, trimGarment, cavityProfile, radialExtents, insideLoops, smoothMesh, splitGarment, meshOfHalves, DEFAULT_GARMENT, type CutKit, type SplitPlane, type BodyProfile, type GarmentOptions, type WrapOptions } from './clothing.ts';
 
 export interface NaturalOptions {
   /** uniform scale of the model; default: so that it reaches from `bottom` to `top` */
@@ -45,6 +45,15 @@ export interface NaturalOptions {
   clearance?: number;
   /** the most the wall may be pushed out, mm; past that it is opened instead. Infinity (default) covers the whole body, tail included */
   maxPush?: number;
+  /**
+   * Draws loose fabric in to the body: the most the wall may be moved toward the goose, mm (0, the default: never). A
+   * model cut for a deeper chest or a wider neck then closes on the goose instead of standing off it.
+   */
+  drawIn?: number;
+  /** where it is drawn in: the front only (the chest and the front of the neck, fading out toward the sides), or all round */
+  drawWhere?: 'front' | 'all';
+  /** the gap kept between the goose's seat and the drawn-in wall, mm (default 1) */
+  drawEase?: number;
   /** squeeze a plain band of the model's height: from `from` to `to` mm above its bottom (its own scale), to `factor` of that height */
   plain?: { from: number; to: number; factor: number };
   /** reach of the smoothing of the push, mm */
@@ -85,6 +94,9 @@ export interface NaturalOptions {
   splitMove?: number;
   splitTurn?: number;
   splitLean?: number;
+  /** pads outside a wall too thin for a magnet, and the magnets placed by hand as [u, v] on the cut; see GarmentOptions */
+  splitPads?: boolean;
+  splitSites?: [number, number][];
   /** the model's material runs (from loadModel), carried through into result.faceMaterial */
   tags?: { firstID: number; count: number; fallback?: number };
   /** patches of the fabric grabbed by hand: slid along the body, or kept in their own shape while the fabric round them takes the stretch */
@@ -117,6 +129,8 @@ export interface NaturalResult {
   size: number;
   /** heights of the garment's bottom and top edges on the goose */
   span: [number, number];
+  /** the most the wall was drawn in to the body, mm (0 when it was not asked for, or nothing was loose) */
+  drawn: number;
   /** the largest push the goose asked for, mm, and the wall opened where it comes through, mm² */
   mostNeeded: number;
   opened: number;
@@ -124,6 +138,8 @@ export interface NaturalResult {
   parts?: ManifoldT[];
   /** the cut between the halves (see `halvesOfMesh` in clothing.ts) */
   splitPlane?: SplitPlane;
+  /** what cutting it again (another place, other magnets) needs, without fitting it again */
+  recut: CutKit;
   /** where each handle ended up on the fitted garment's outside (null: it was off the model) */
   handles?: ([number, number, number] | null)[];
   /** with the 'back' collar: how far forward the garment is held while it goes over the head (mm), the height above its seat at which it slides back (mm), and the way the goose faces (radians) */
@@ -451,6 +467,19 @@ async function naturalFitWork(garment: ManifoldT, goose: ManifoldT, opts: Natura
     const soft = smoothProfile(envelopeProfile(b, 2, dz), 2);
     return offsetProfile(maxProfile(drops ? sweepDown(soft) : soft, b), clearance);
   };
+  // the placed garment's inside and outside on the same grid
+  const K = inRange.z.length;
+  const rIn = new Float32Array(K * N).fill(Infinity), rOut = new Float32Array(K * N);
+  // rows where the axis itself is in the model's material (a floor): the nearest crossing is then where the material ends
+  const cored = new Uint8Array(K);
+  for (let k = 0; k < K; k++) {
+    const zg = Zinv(inRange.z[k]);
+    if (zg <= gz0 + 0.05 || zg >= gz0 + gh - 0.05) continue;
+    const polys = garment.slice(zg).toPolygons() as [number, number][][];
+    radialExtents(polys, gcx, gcy, N, turn, rIn.subarray(k * N, (k + 1) * N), rOut.subarray(k * N, (k + 1) * N));
+    cored[k] = insideLoops(polys, gcx, gcy) ? 1 : 0;
+  }
+  for (let j = 0; j < K * N; j++) rOut[j] *= s;
   // `seat` is what is carved out; `plainSeat` is the body alone, which decides where the wall is opened (room made
   // for the head to pass, or for a wider neck, is always pushed: it must not cut the collar away)
   let seat: BodyProfile, plainSeat: BodyProfile;
@@ -481,15 +510,45 @@ async function naturalFitWork(garment: ManifoldT, goose: ManifoldT, opts: Natura
     }) };
     notes.push(`neck ${[gap > 0 ? `${gap} mm wider all round` : '', spread > 0 ? `opened out ${spread} mm at the top` : ''].filter(Boolean).join(' and ')} over its top ${neckH} mm`);
   }
-  const K = seat.z.length;
-  // the placed garment's outside on the same grid
-  const rIn = new Float32Array(K * N).fill(Infinity), rOut = new Float32Array(K * N);
-  for (let k = 0; k < K; k++) {
-    const zg = Zinv(seat.z[k]);
-    if (zg <= gz0 + 0.05 || zg >= gz0 + gh - 0.05) continue;
-    radialExtents(garment.slice(zg).toPolygons() as [number, number][][], gcx, gcy, N, turn, rIn.subarray(k * N, (k + 1) * N), rOut.subarray(k * N, (k + 1) * N));
+  // A model's own inside is not always a plain tube down to its bottom edge. Where a closed bottom was cut off and its
+  // top was not flat, a film of it or the rounded corner between it and the wall is left across the inside of the hem,
+  // and a model's inside can close in to a floor of its own higher up. The plain fit carves most of that away with the
+  // shape that drops on; form fit, carving the body alone, left all of it: flat fabric under the body that bridges
+  // across the print. So the floor goes too, and only the floor: where the model's inside closes in faster going down
+  // than 1 mm per mm it is carved back to that slope, never into the wall as thick as it is just above. Higher than
+  // 3 mm above the bottom edge that is done with form fit only, and never past what the plain fit would carve.
+  {
+    const drop = opts.formFit ? settle(sweepDown(inRange), true) : null;
+    // the bottom edge itself, where the grid above has nothing: the model is read a hair above its edge
+    const edgeIn = new Float32Array(N).fill(Infinity), edgeOut = new Float32Array(N);
+    const edgePolys = garment.slice(gz0 + Math.min(0.15, gh / 4)).toPolygons() as [number, number][][];
+    radialExtents(edgePolys, gcx, gcy, N, turn, edgeIn, edgeOut);
+    const edgeCored = insideLoops(edgePolys, gcx, gcy);
+    const inside = new Float32Array(N).fill(NaN), wall = new Float32Array(N).fill(minWall), walled = new Uint8Array(N);
+    const rows = seat.r.map((row) => Float32Array.from(row));
+    let floors = 0;
+    for (let k = K - 1; k >= 0; k--) for (let i = 0; i < N; i++) {
+      const j = k * N + i, edge = k === 0 && rOut[j] <= 0;
+      const outer = edge ? edgeOut[i] * s : rOut[j];
+      if (outer <= 0) { inside[i] = NaN; walled[i] = 0; continue; } // no garment here: what is below starts afresh
+      const own = (edge ? edgeCored : cored[k]) ? 0 : (edge ? edgeIn[i] : rIn[j]) * s, above = inside[i];
+      inside[i] = Number.isNaN(above) ? own : Math.max(own, above - dz);
+      if (inside[i] - own < 0.5) { wall[i] = Math.max(minWall, outer - own); walled[i] = 1; continue; }
+      const low = seat.z[k] - zBot <= 3;
+      const to = Math.min(low ? Infinity : drop ? drop.r[k][i] : 0, inside[i], outer - wall[i]);
+      if (to > rows[k][i] + 0.3 && to > own + 0.3) {
+        rows[k][i] = to;
+        floors++;
+        // a floor thinner than the rows are apart is carved between them: the row above opens to just inside its own wall
+        if (walled[i] && k + 1 < K) rows[k + 1][i] = Math.max(rows[k + 1][i], Math.min(low ? Infinity : drop ? drop.r[k + 1][i] : 0, above - 0.4));
+      }
+      walled[i] = 0;
+    }
+    if (floors) {
+      seat = { ...seat, r: rows };
+      if (floors > 20) notes.push('carved away what was left of the model\'s inner floor, which would bridge under the body');
+    }
   }
-  for (let j = 0; j < K * N; j++) rOut[j] *= s;
   // how far the outside has to move for the goose and a wall to fit behind it
   const need = new Float32Array(K * N), open = new Float32Array(K * N);
   let most = 0, cells = 0;
@@ -515,6 +574,56 @@ async function naturalFitWork(garment: ManifoldT, goose: ManifoldT, opts: Natura
     const add = dilateBlur(short, K, N, kz, ka);
     push = Float32Array.from(push, (v, j) => v + 1.3 * add[j]);
   }
+  // Loose fabric drawn in: where the model's inside stands off the seat, the wall moves in toward it, by no more than
+  // is free there (its inside stays the ease off the seat, its outside a wall's thickness off it), no more than was
+  // asked, and not at all in a direction with no body in it. The field is the least of its neighbourhood, then
+  // smoothed, so it is never more than is free at any place; where there is no garment (above the collar's edge, below
+  // the hem) it carries on as at the nearest garment above or below, so an edge is drawn in with the wall it ends.
+  let drawn = 0;
+  const drawMax = Math.max(0, opts.drawIn ?? 0);
+  if (drawMax > 0) {
+    const ease = Math.max(0, opts.drawEase ?? 1), all = opts.drawWhere === 'all';
+    const step = (f: number) => { const c = Math.min(1, Math.max(0, f)); return c * c * (3 - 2 * c); };
+    const free = new Float32Array(K * N).fill(Infinity);
+    for (let k = 0; k < K; k++) for (let i = 0; i < N; i++) {
+      const j = k * N + i;
+      if (rOut[j] <= 0) continue;
+      const body = seat.r[k][i];
+      if (cored[k] || !Number.isFinite(rIn[j]) || body <= clearance + 0.35 || need[j] > 0) { free[j] = 0; continue; }
+      // the front: all of it within 70° of the way the goose faces, none past 120°
+      const off = Math.abs(wrapAngle((i / N) * Math.PI * 2 - front)) * (180 / Math.PI);
+      const w = all ? 1 : 1 - step((off - 70) / 50);
+      free[j] = w * Math.max(0, Math.min(drawMax, rIn[j] * s - body - ease, rOut[j] - body - minWall));
+    }
+    // the least within the blur's reach, sideways and then up and down; places with no garment do not count
+    const least = (src: Float32Array, along: 'a' | 'z') => {
+      const out = new Float32Array(K * N);
+      for (let k = 0; k < K; k++) for (let i = 0; i < N; i++) {
+        let m = Infinity;
+        if (along === 'a') for (let a = -ka; a <= ka; a++) m = Math.min(m, src[k * N + ((i + a + N) % N)]);
+        else for (let d = -kz; d <= kz; d++) m = Math.min(m, src[Math.min(K - 1, Math.max(0, k + d)) * N + i]);
+        out[k * N + i] = m;
+      }
+      return out;
+    };
+    const low = least(least(free, 'a'), 'z');
+    for (let i = 0; i < N; i++) {
+      let last = NaN;
+      for (let k = 0; k < K; k++) { const j = k * N + i; if (Number.isFinite(low[j])) last = low[j]; else if (!Number.isNaN(last)) low[j] = last; }
+      last = NaN;
+      for (let k = K - 1; k >= 0; k--) { const j = k * N + i; if (Number.isFinite(low[j])) last = low[j]; else low[j] = Number.isNaN(last) ? 0 : last; }
+    }
+    const draw = dilateBlur(low, K, N, kz, ka, false);
+    for (let j = 0; j < K * N; j++) if (draw[j] > 0.05) { push[j] -= draw[j]; if (rOut[j] > 0) drawn = Math.max(drawn, draw[j]); }
+    if (drawn > 0.5) {
+      notes.push(`drew ${all ? 'the wall' : 'the front'} in to the body by up to ${drawn.toFixed(1)} mm, leaving ${ease} mm`);
+      // a collar closed on the neck: with the collar that tilts on, nothing here has made sure the head passes it
+      let atTop = 0;
+      for (let k = Math.max(0, K - 1 - Math.round(neckH / dz)); k < K; k++) for (let i = 0; i < N; i++) if (rOut[k * N + i] > 0) atTop = Math.max(atTop, draw[k * N + i]);
+      if (atTop > 2 && (opts.split ?? 'none') === 'none' && (opts.collar ?? 'tilt') === 'tilt') notes.push(`the neck hole is up to ${atTop.toFixed(0)} mm smaller: check that the head still goes through, or split the garment`);
+    }
+    else { drawn = 0; notes.push(`nothing to draw in: ${all ? 'the model' : 'its front'} already sits on the body`); }
+  }
   // the opening: where the cap was hit, or the wall left after the push is too thin to print
   for (let k = 0; k < K; k++) for (let i = 0; i < N; i++) { const j = k * N + i; if (rOut[j] > 0 && rOut[j] + push[j] - seat.r[k][i] < 0.5 * minWall) open[j] = 1; }
   notes.push(`the goose needs room over ${((100 * cells) / (K * N)).toFixed(0)}% of the garment, up to ${most.toFixed(1)} mm${Number.isFinite(maxPush) ? `; pushed at most ${maxPush} mm and opened past that` : ''}`);
@@ -524,7 +633,8 @@ async function naturalFitWork(garment: ManifoldT, goose: ManifoldT, opts: Natura
   const g = smoothMesh(tagged ? tagged.mesh : fromManifold(refined), opts.smoothModel ?? 0);
   const P = new Float32Array(g.positions.length), nv = P.length / 3;
   const rRef = 0.5 * rMed, z0 = seat.z[0], zSpan = seat.z[K - 1] - z0;
-  const pushAt = (th: number, z: number) => Math.max(0, bspline(push, K, N, Math.min(K - 1, Math.max(0, ((z - z0) / zSpan) * (K - 1))), (th / (Math.PI * 2)) * N));
+  // (less than nothing where the wall is drawn in)
+  const pushAt = (th: number, z: number) => bspline(push, K, N, Math.min(K - 1, Math.max(0, ((z - z0) / zSpan) * (K - 1))), (th / (Math.PI * 2)) * N);
   const holds = grips.filter((h) => h.keep);
   // the model as it stands before the push (angle, radius, height), kept for the patches that hold their shape
   const Q = holds.length ? new Float32Array(g.positions.length) : null;
@@ -532,7 +642,8 @@ async function naturalFitWork(garment: ManifoldT, goose: ManifoldT, opts: Natura
     const x = g.positions[v * 3] - gcx, y = g.positions[v * 3 + 1] - gcy;
     const th = (Math.atan2(y, x) + turn + Math.PI * 8) % (Math.PI * 2);
     const r = s * Math.hypot(x, y), z = Zof(g.positions[v * 3 + 2]);
-    const d = pushAt(th, z) * Math.min(1, r / rRef);
+    // a move inward is eased over a reach longer than the move itself, so nothing is carried through the axis
+    const m = pushAt(th, z), d = m * Math.min(1, r / (m < 0 ? Math.max(rRef, -1.25 * m) : rRef));
     P[v * 3] = px + (r + d) * Math.cos(th); P[v * 3 + 1] = py + (r + d) * Math.sin(th); P[v * 3 + 2] = z;
     if (Q) { Q[v * 3] = th; Q[v * 3 + 1] = r; Q[v * 3 + 2] = z; }
   }
@@ -672,12 +783,15 @@ async function naturalFitWork(garment: ManifoldT, goose: ManifoldT, opts: Natura
   if (kept.length > 1) notes.push(`${kept.length} separate pieces`);
   solid = kept.length > 1 ? Manifold.union(kept) : kept[0];
   let parts: ManifoldT[] | undefined, splitPlane: SplitPlane | undefined;
+  const recut: CutKit = { whole: solid, frame: { centre: [px, py], front, shear: { sx: 0, sy: 0, z0: zBot } }, hem: zBot, neck: zTop };
   if (opts.split && opts.split !== 'none') {
-    const o: GarmentOptions = { ...DEFAULT_GARMENT, hem: zBot, neck: zTop, split: opts.split, splitMagnets: opts.splitMagnets ?? 3, splitMagnetDiameter: opts.splitMagnetDiameter ?? 3, splitMagnetThickness: opts.splitMagnetThickness ?? 1, splitMove: opts.splitMove, splitTurn: opts.splitTurn, splitLean: opts.splitLean };
-    ({ solid, parts, plane: splitPlane } = await splitGarment(solid, { centre: [px, py], front, shear: { sx: 0, sy: 0, z0: zBot } }, o, notes));
+    const o: GarmentOptions = { ...DEFAULT_GARMENT, hem: zBot, neck: zTop, split: opts.split, splitMagnets: opts.splitMagnets ?? 3, splitMagnetDiameter: opts.splitMagnetDiameter ?? 3, splitMagnetThickness: opts.splitMagnetThickness ?? 1, splitMove: opts.splitMove, splitTurn: opts.splitTurn, splitLean: opts.splitLean, splitPads: opts.splitPads, splitSites: opts.splitSites };
+    const cutting = await splitGarment(solid, recut.frame, o, notes);
+    ({ solid, parts, plane: splitPlane } = cutting);
+    Object.assign(recut, { cut: cutting.cut, section: cutting.section, sites: cutting.sites });
   }
   const out = splitPlane && parts ? meshOfHalves(parts, opts.tags) : opts.tags ? fromManifoldTagged(solid, opts.tags.firstID, opts.tags.count, opts.tags.fallback ?? 0) : { mesh: fromManifold(solid), faceMaterial: undefined };
-  return { solid, mesh: out.mesh, faceMaterial: out.faceMaterial, size: s, span: [zBot, zTop], mostNeeded: most, opened, parts, splitPlane, handles: opts.handles?.length ? marks : undefined, passage, notes };
+  return { solid, mesh: out.mesh, faceMaterial: out.faceMaterial, size: s, span: [zBot, zTop], mostNeeded: most, drawn, opened, parts, splitPlane, recut, handles: opts.handles?.length ? marks : undefined, passage, notes };
 }
 
 // each of these runs in a scope of its own, so the engine's memory for what it made on the way is given back (see scoped in fit.ts)
