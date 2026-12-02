@@ -390,6 +390,10 @@ drops on, so a drawn-in garment still goes on, except that with the collar
 that tilts on nothing has checked the head against the smaller neck hole: the
 notes say so unless the garment is split. On the raincoat the front goes from
 18 to 26 mm off the chest to 2 to 5 mm.
+With form fit the wall is drawn in to the greater of form fit's seat and the
+seat that drops on (0.9.1): form fit's seat is the body at each height alone,
+empty toward the front under the chest, which left the hem standing out below
+a front that had come in (Jerred's puffer, 2026-12-02).
 
 **The Clothing tab in groups (Jerred, 2026-12-01, night).** "Can you make
 the UI more intuitive? Potentially adding tabs with settings grouped to help
