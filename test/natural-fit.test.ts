@@ -286,3 +286,43 @@ test('a closed bottom whose top is not flat leaves no film across the bottom', a
   const plain = await naturalFit(await tube(), goose, { size: 1, bottom: 30, formFit: true, split: 'sides' });
   assert.ok(!plain.notes.some((n) => /inner floor/.test(n)), plain.notes.join('; '));
 });
+
+test('loose fabric is drawn in to the body only when asked: at the front, or all round, never into the goose', async () => {
+  const goose = await bird(), g = await tube();
+  // a collar far too wide for the neck: inside 17.6 mm from the neck's axis, the neck 7 mm, from z=73 to 105 (under the head)
+  const o = { size: 0.8, bottom: 73, floor: 0 };
+  const plain = await naturalFit(g, goose, o);
+  assert.equal(plain.drawn, 0);
+  const pb = plain.solid.boundingBox();
+  assert.ok(Math.abs(pb.min[1] + 40.8) < 0.3 && Math.abs(pb.max[1] - 0.8) < 0.3, `left alone it stands from y=${pb.min[1]} to ${pb.max[1]}`);
+  // the front comes in to 1 mm off the neck's seat (7 + 0.4 clearance): 9.2 mm; the back stays where it was
+  const front = await naturalFit(g, goose, { ...o, drawIn: 30 });
+  assert.equal(front.solid.status(), 'NoError');
+  assert.equal(front.solid.decompose().length, 1);
+  assert.ok(Math.abs(front.drawn - 9.2) < 0.8, `drew in ${front.drawn} mm`);
+  const fb = front.solid.boundingBox();
+  assert.ok(Math.abs(fb.min[1] - (pb.min[1] + 9.2)) < 1, `the front went from y=${pb.min[1]} to ${fb.min[1]}`);
+  assert.ok(Math.abs(fb.max[1] - pb.max[1]) < 0.3, `the back moved from y=${pb.max[1]} to ${fb.max[1]}`);
+  assert.ok(front.solid.intersect(goose).volume() < 1, `overlaps the body by ${front.solid.intersect(goose).volume()} mm³`);
+  assert.ok(front.notes.some((n) => n.includes('drew the front in')), front.notes.join('; '));
+  // it is moved, not squeezed: the wall keeps its volume to within the fabric gathered at a smaller radius
+  assert.ok(front.solid.volume() > 0.6 * plain.solid.volume() && front.solid.volume() < plain.solid.volume(), `volume ${front.solid.volume()} against ${plain.solid.volume()}`);
+  // a smaller limit is kept
+  const little = await naturalFit(g, goose, { ...o, drawIn: 4 });
+  assert.ok(Math.abs(little.drawn - 4) < 0.3 && Math.abs(little.solid.boundingBox().min[1] - (pb.min[1] + 4)) < 0.6, `asked for 4 mm, drew ${little.drawn}`);
+  // all round: the back comes in as well, and the sleeves with the wall
+  const all = await naturalFit(g, goose, { ...o, drawIn: 30, drawWhere: 'all' });
+  const ab = all.solid.boundingBox();
+  assert.equal(all.solid.status(), 'NoError');
+  assert.ok(Math.abs(ab.max[1] - (pb.max[1] - 9.2)) < 1 && Math.abs(ab.min[1] - (pb.min[1] + 9.2)) < 1, `all round it stands from y=${ab.min[1]} to ${ab.max[1]}`);
+  assert.ok(Math.abs((ab.max[0] - ab.min[0]) - (pb.max[0] - pb.min[0] - 18.4)) < 2, `across it went from ${pb.max[0] - pb.min[0]} to ${ab.max[0] - ab.min[0]}`);
+  assert.ok(all.solid.intersect(goose).volume() < 1);
+  // a collar that closes on the neck no longer passes the head, and the notes say so; split in two they do not
+  assert.ok(all.notes.some((n) => n.includes('check that the head still goes through')), all.notes.join('; '));
+  const halves = await naturalFit(g, goose, { ...o, drawIn: 30, drawWhere: 'all', split: 'sides' });
+  assert.ok(!halves.notes.some((n) => n.includes('check that the head')), halves.notes.join('; '));
+  // with the collar that drops on over the head, the wall is only drawn in as far as the head and beak still pass
+  const drop = await naturalFit(g, goose, { ...o, drawIn: 30, drawWhere: 'all', collar: 'drop' });
+  assert.ok(drop.drawn < all.drawn - 2, `drew in ${drop.drawn} mm with the head to pass, ${all.drawn} without`);
+  for (const lift of [10, 20, 30, 45]) assert.ok(drop.solid.intersect(goose.translate(0, 0, -lift)).volume() < 2, `lifted ${lift} mm it catches`);
+});

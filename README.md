@@ -103,7 +103,12 @@ the head and beak either all round, which stretches the front, or with the
 room made behind the neck, which leaves the front as the model has it: the
 garment goes over the head held forward and slides back onto the neck.
 *Extra gap at the neck* widens the model's neck all round and *Spread the
-collar* opens out its top edge. A model loaded on the Clothing tab is a
+collar* opens out its top edge. *Draw fabric in* moves a wall that stands
+off the body in to it, at the front or all round, for a model cut for a
+deeper chest or a wider neck. The tab asks first what is being made (a
+shirt made here, or a model you load) and shows that garment's settings a
+group at a time: Shape or Fit, Neck, Fabric or Adjust, and Split, with the
+make button always at the bottom of the column. A model loaded on the Clothing tab is a
 garment: it gets no magnet puck, and the magnet positions are put away
 while that tab is open. The older wrap,
 which re-seats the whole model on the body and leans it to the neck, is
@@ -320,6 +325,8 @@ node src/cli.ts natural --garment polo.3mf --bottom 40 --top 124 --plain 14,86,0
 node src/cli.ts natural --garment hoodie.3mf --handles "165,82,12,24,0,0" --out hoodie.natural.stl
 # a neck 4 mm wider over its top 30 mm, and the head's room made behind the neck so the front stays as modelled
 node src/cli.ts natural --garment turtleneck.3mf --max-push 999 --collar back --collar-gap 4 --neck-height 30
+# a coat cut for a deeper chest: draw its front in to the body by up to 30 mm (--draw-where all for all round)
+node src/cli.ts natural --garment raincoat.stl --draw-in 30
 # form fit in two halves
 node src/cli.ts natural --garment turtleneck.3mf --max-push 999 --form-fit --split sides
 # the cut moved 6 mm, magnets on pads where the wall is thin, or placed by hand on the cut (u,v in mm from its middle)

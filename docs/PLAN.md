@@ -373,7 +373,48 @@ goose", "the cut is being applied every move".
 18 to 26 mm off the chest: it is made for a chest 30 mm in front of its
 neck, the goose's is 8 to 15 mm, and the natural fit keeps the model's shape
 and never draws a wall in. *Shift its axis* y -22 puts its front on the
-chest by hand. An option to draw the front in is wanted (backlog).
+chest by hand.
+
+**Drawing loose fabric in (Jerred, 2026-12-01, night).** `drawIn` (mm, 0 =
+never), `drawWhere` (`front`, fading out between 70 and 120 degrees off the
+way the goose faces, or `all`) and `drawEase` (1 mm) in the natural fit. The
+push field becomes signed: where the model's inside stands off the seat, the
+wall moves in by what is free there (inside to the ease off the seat, outside
+to a wall's thickness off it), capped at the limit, zero wherever the body
+needs room or no body lies that way. The field is the least over the blur's
+reach and then blurred, so it never exceeds what is free; places with no
+garment take the value of the nearest garment above or below, so the hem and
+collar edges come in with their wall. A move inward is eased over a reach
+longer than itself, so nothing crosses the axis. The seat is the one that
+drops on, so a drawn-in garment still goes on, except that with the collar
+that tilts on nothing has checked the head against the smaller neck hole: the
+notes say so unless the garment is split. On the raincoat the front goes from
+18 to 26 mm off the chest to 2 to 5 mm.
+
+**The Clothing tab in groups (Jerred, 2026-12-01, night).** "Can you make
+the UI more intuitive? Potentially adding tabs with settings grouped to help
+with the wall of settings ... we may add more settings/features."
+
+- Step 1 chooses what is made (`clothMode`: a shirt made here, or the loaded
+  model; loading a model chooses the second, clearing it the first, and
+  `makeGarment` sets it, so a saved build opens in its own). Step 2 shows one
+  group of settings at a time (`clothGroup`): Shape or Fit, Neck, Fabric
+  (shirt), Adjust (model), Split.
+- A field says what it is for with `data-for="shirt natural wrap"` (any of
+  the three); `updateClothPanel` hides the rest (`.not-for`). A new setting
+  goes into the group it belongs to with its `data-for`, and a new group is
+  one more button in `#cloth-groups` and one `.cloth-group`.
+- Explanations live in `details.help` at the foot of a group, closed. Option
+  texts are short; what they left out is in the help.
+- The make bar (`.make-bar`) is sticky at the bottom of the column, with the
+  one button for what is being made and the result.
+- Every input kept its id, so saved builds read and write the same fields.
+  The hem and neck rings hide for a naturally fitted model, which does not
+  use them; the split's fields hide until a split is chosen.
+- The run-throughs reach a control through its group's tab, as by hand
+  (`GROUPS` in `scripts/natural-smoke.mjs`).
+- Not done: the Accessory tab keeps its numbered steps; the same pattern
+  fits it if it grows.
 
 A model loaded on the Clothing tab is a garment: no puck is added under it
 (the puck was being fitted along with it), the status says what to do next

@@ -341,3 +341,22 @@ button.danger:hover:not(:disabled) { border-color: var(--err); }
 .cut-view .side-name { fill: var(--muted, #777); }
 .cut-view .actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .cut-view p { margin: 0; }
+
+/* ------------------------------------------------------------------ the Clothing tab: what is made, its settings in groups, the make bar */
+.not-for { display: none !important; }
+#cloth-mode { margin: 0 0 10px; }
+.subtabs { position: sticky; top: 0; z-index: 2; margin: 0 0 2px; box-shadow: 0 0 0 6px var(--panel); }
+.subtabs button { font-size: 12.5px; padding: 0 6px; }
+.cloth-group { display: none; }
+.cloth-group.active { display: block; }
+h3.sub { margin: 18px 0 0; font-size: 11.5px; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+details.help { margin-top: 14px; }
+details.help > summary { font-size: 12px; font-weight: 520; }
+details.help p { margin: 6px 0 0; }
+.make-bar { position: sticky; bottom: 0; z-index: 3; background: var(--panel); border-top: 1px solid var(--line); border-bottom: 0; box-shadow: 0 -8px 14px -12px rgb(0 0 0 / 35%); }
+.make-bar .actions { margin-top: 0; }
+/* the bar sits on the very bottom of the column, with nothing showing under it */
+.left:has(#tab-clothing:not(.hidden)) { padding-bottom: 0; }
+.make-bar #cloth-result { max-height: 7.6em; overflow-y: auto; margin: 8px 0 0; }
+.make-bar #cloth-result:empty { display: none; }
+.make-bar #cloth-next { margin: 6px 0 0; }

@@ -617,6 +617,7 @@ async function loadFile(file: File, stay = false, before?: () => void) {
   loadSerial++;
   $('prepare-controls').classList.remove('hidden');
   $<HTMLButtonElement>('wrap-garment').disabled = false;
+  setClothMode('model');
   modelUse = stay && tab === 'clothing' ? 'garment' : 'accessory';
   if (modelUse === 'accessory') setTab('accessory');
   resetPositions(); // a new model starts every position afresh
@@ -662,7 +663,8 @@ function clearModel() {
   $('prepare-controls').classList.add('hidden');
   $('accessory-controls').classList.add('hidden');
   $('model-info').textContent = '';
-  $('cloth-model').textContent = 'No model loaded; Make shirt needs none.';
+  $('cloth-model').textContent = 'No model loaded yet.';
+  setClothMode('shirt');
   $('cloth-result').textContent = '';
   $<HTMLButtonElement>('wrap-garment').disabled = true;
   resetPositions();
@@ -726,7 +728,7 @@ async function applyPrepare() {
     accessoryMesh = fromManifold(prepared.solid);
     const size = prepared.size.map((v) => v.toFixed(1)).join(' × ');
     const fill = prepared.fill ? ` Filled ${prepared.fill.volume.toFixed(0)} mm³, ${prepared.fill.depth.toFixed(1)} mm deep from a floor ${prepared.fill.floor.toFixed(1)} mm above the lowest point.` : '';
-    if (garment) status(`${rawName}: ${size} mm, loaded as a garment${prep.width ? ` (scaled ×${prepared.scale.toFixed(3)})` : ''}.${fill}${prepared.warnings.length ? ` ${prepared.warnings.join('; ')}.` : ''} It is shown where it will sit; adjust it under Fitting a loaded model, then press Fit loaded model.`);
+    if (garment) status(`${rawName}: ${size} mm, loaded as a garment${prep.width ? ` (scaled ×${prepared.scale.toFixed(3)})` : ''}.${fill}${prepared.warnings.length ? ` ${prepared.warnings.join('; ')}.` : ''} It is shown where it will sit; set how it sits under Fit and Adjust, then press Fit loaded model.`);
     else status(`${rawName}: ${size} mm after preparing${prep.width ? ` (scaled ×${prepared.scale.toFixed(3)})` : ''}.${fill}${prepared.puck ? ` Puck added ${attach === 'behind' ? 'behind' : 'underneath'}.` : ''}${prepared.warnings.length ? ` ${prepared.warnings.join('; ')}.` : ''} Place it, then Fit.`);
   } catch (err) {
     status(`Prepare failed: ${(err as Error).message}`);
@@ -2053,7 +2055,7 @@ function setTab(name: string) {
   $('editor-right').classList.toggle('hidden', !!lib);
   $('library-detail').classList.toggle('hidden', !lib);
   if (lib) void library.show();
-  guides.visible = name === 'clothing';
+  guides.visible = name === 'clothing' && clothKind() !== 'natural';
   updateCutGuide();
   showSeam();
   if (name !== 'clothing') cutView.hide();
@@ -2201,6 +2203,7 @@ function naturalOptions(): NaturalOptions {
     size: Number.isFinite(box('nat-size')) ? box('nat-size') : undefined,
     bottom: Number.isFinite(box('nat-bottom')) ? box('nat-bottom') : 40, top: Number.isFinite(box('nat-top')) ? box('nat-top') : 124,
     maxPush: $<HTMLSelectElement>('nat-back').value === 'cover' ? Infinity : Number.isFinite(box('nat-push')) ? box('nat-push') : 4,
+    drawIn: $<HTMLSelectElement>('nat-draw').value === 'none' ? 0 : Number.isFinite(box('nat-draw-max')) ? box('nat-draw-max') : 30, drawWhere: $<HTMLSelectElement>('nat-draw').value === 'all' ? 'all' : 'front',
     plain: Number.isFinite(lo) && Number.isFinite(hi) && hi > lo ? { from: lo, to: hi, factor: (Number.isFinite(pct) ? pct : 20) / 100 } : undefined,
     turn: o.garmentTurn, garmentShift: o.garmentShift, garmentBand: o.garmentBand, garmentCrop: o.garmentCrop, smoothModel: o.smoothModel,
     clearance: o.clearance, minWall: Math.max(0.4, o.thickness ?? 1.2), collar: o.collar,
@@ -2216,13 +2219,49 @@ function updateFitControls() {
   $('fit-natural').classList.toggle('hidden', !natural);
   $('fit-wrap').classList.toggle('hidden', natural);
   $('nat-push-row').classList.toggle('hidden', $<HTMLSelectElement>('nat-back').value === 'cover');
-  $('cloth-rings').textContent = natural
-    ? 'The two rings show the hem and the neck of a shirt made here. A loaded model is fitted by its own settings below.'
-    : 'The two rings show the hem and the neck.';
+  $('nat-draw-row').classList.toggle('hidden', $<HTMLSelectElement>('nat-draw').value === 'none');
   if (!natural) setGrabMode(false);
+  updateClothPanel();
   renderHandleList();
   renderHandleMarks();
 }
+
+// ---------- the Clothing tab's panel: what is being made, and its settings a group at a time ----------
+/** what the Clothing tab is making: a shirt shaped here, or the loaded model fitted */
+let clothMode: 'shirt' | 'model' = 'shirt';
+/** the group of settings shown */
+let clothGroup = 'fit';
+/** what the settings are for: fields marked `data-for` show only for the kinds they name */
+const clothKind = (): 'shirt' | 'natural' | 'wrap' => (clothMode === 'shirt' ? 'shirt' : clothFit());
+function updateClothPanel() {
+  const kind = clothKind(), panel = $('tab-clothing');
+  for (const el of panel.querySelectorAll<HTMLElement>('[data-for]')) el.classList.toggle('not-for', !el.dataset.for!.split(' ').includes(kind));
+  for (const b of $('cloth-mode').querySelectorAll<HTMLButtonElement>('button')) { b.classList.toggle('active', b.dataset.mode === clothMode); b.setAttribute('aria-selected', String(b.dataset.mode === clothMode)); }
+  const groups = [...$('cloth-groups').querySelectorAll<HTMLButtonElement>('button')];
+  // a group that is not for what is being made gives way to the first
+  if (!groups.some((b) => b.dataset.group === clothGroup && !b.classList.contains('not-for'))) clothGroup = 'fit';
+  for (const b of groups) { b.classList.toggle('active', b.dataset.group === clothGroup); b.setAttribute('aria-selected', String(b.dataset.group === clothGroup)); }
+  for (const g of panel.querySelectorAll<HTMLElement>('.cloth-group')) g.classList.toggle('active', g.dataset.group === clothGroup);
+  $('cloth-split-fields').classList.toggle('hidden', $<HTMLSelectElement>('cloth-split').value === 'none');
+  // the hem and neck rings are a shirt's and the wrap's; a model fitted naturally stands by its own settings
+  guides.visible = tab === 'clothing' && kind !== 'natural';
+}
+function setClothMode(mode: 'shirt' | 'model') {
+  if (mode === clothMode) return;
+  clothMode = mode;
+  if (mode === 'shirt') setGrabMode(false);
+  updateClothPanel();
+  renderHandleList();
+  renderHandleMarks();
+  updateCutGuide();
+}
+/** Shows a group of the Clothing tab's settings (for the tests, and for a button elsewhere that leads to one). */
+function showClothGroup(group: string) { clothGroup = group; updateClothPanel(); }
+for (const b of $('cloth-mode').querySelectorAll<HTMLButtonElement>('button')) b.onclick = () => setClothMode(b.dataset.mode as 'shirt' | 'model');
+for (const b of $('cloth-groups').querySelectorAll<HTMLButtonElement>('button')) b.onclick = () => showClothGroup(b.dataset.group!);
+$('cloth-split').addEventListener('change', updateClothPanel);
+$('nat-draw').addEventListener('change', updateFitControls);
+
 /** where the loaded model stands for the natural fit, kept per model and placing (see `frameNow`) */
 let frameCount = 0;
 let frameMemo: { garment: ManifoldT; goose: ManifoldT; key: string; frame: ReturnType<typeof naturalFrame> } | null = null;
@@ -2647,7 +2686,7 @@ function updateCutGuide() {
     // the garment shown: the cut goes where Cut again would make it
     cav = garmentCut.frame;
     hem = garmentCut.hem; neck = garmentCut.neck;
-  } else if (accessoryManifold && clothFit() === 'natural') {
+  } else if (accessoryManifold && clothKind() === 'natural') {
     // a loaded model keeps its shape about the axis through the neck, from its own bottom to its top
     const f = frameNow();
     cav = { centre: f.axis, front: f.front, shear: { sx: 0, sy: 0, z0: f.span[0] } };
@@ -2904,10 +2943,11 @@ $('cloth-split-view').onclick = async () => {
 for (const id of ['cloth-split-magnets', 'cloth-split-magnet-dia', 'cloth-split-magnet-thick', 'cloth-split-pads', 'cloth-split-move', 'cloth-split-turn', 'cloth-split-lean']) $(id).addEventListener('change', refreshCutView);
 
 async function makeGarment(kind: 'shirt' | 'wrap') {
+  setClothMode(kind === 'shirt' ? 'shirt' : 'model');
   const o = garmentOptions();
   const natural = kind === 'wrap' && clothFit() === 'natural';
   if (!natural && o.neck! <= o.hem!) { status('The neck must be above the hem.'); return; }
-  if (kind === 'wrap' && !accessoryManifold) { status('Load a garment model on the Accessory tab first.'); return; }
+  if (kind === 'wrap' && !accessoryManifold) { status('Choose a model to fit first, under Garment.'); return; }
   status(kind === 'shirt' ? 'Building the shirt…' : natural ? `Fitting the model to the ${character.word}…` : 'Wrapping the model over the body…');
   $<HTMLButtonElement>('make-shirt').disabled = true;
   $<HTMLButtonElement>('wrap-garment').disabled = true;
@@ -3267,10 +3307,19 @@ function readInputs(): Record<string, string | boolean> {
   for (const el of buildInputs()) out[el.id] = el instanceof HTMLInputElement && el.type === 'checkbox' ? el.checked : el.value;
   return out;
 }
-/** Puts saved values back without firing their handlers (the caller rebuilds what they feed), then lines up the sliders. */
+/**
+ * Puts saved values back without firing their handlers (the caller rebuilds what they feed), then lines up the sliders.
+ * A field the build was saved without (one added since) goes back to what it starts at, so a build is not opened with
+ * whatever that field happens to hold now.
+ */
 function writeInputs(values: Record<string, string | boolean>) {
   for (const el of buildInputs()) {
-    if (!(el.id in values)) continue;
+    if (!(el.id in values)) {
+      if (el instanceof HTMLInputElement && el.type === 'checkbox') el.checked = el.defaultChecked;
+      else if (el instanceof HTMLSelectElement) el.selectedIndex = Math.max(0, [...el.options].findIndex((o) => o.defaultSelected));
+      else el.value = el.defaultValue;
+      continue;
+    }
     const v = values[el.id];
     if (el instanceof HTMLInputElement && el.type === 'checkbox') el.checked = v === true;
     else el.value = String(v);
@@ -3301,9 +3350,9 @@ function applySaved(st: SavedState) {
   positions.clear();
   for (const [k, v] of st.positions) positions.set(k, v);
   if (st.activePoint === 'neck' || st.activePoint === PREFITTED || profile.points[st.activePoint] || (isFace(st.activePoint) && bill())) activePoint = st.activePoint;
+  writeInputs(st.inputs);
   // a build saved before the natural fit existed was wrapped: it opens as it was made
   if (!('cloth-fit' in st.inputs)) { $<HTMLSelectElement>('cloth-fit').value = 'wrap'; legacyWrap = true; }
-  writeInputs(st.inputs);
   updateFitControls();
   puckAt = st.puckAt;
   flatMountAt = st.flatMountAt;

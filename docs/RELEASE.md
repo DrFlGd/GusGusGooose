@@ -1,4 +1,4 @@
-Gus Gus Goose 0.9.0: a split garment is always cut, magnets go only where the wall holds them, and you can place the cut and the magnets by hand.
+Gus Gus Goose 0.9.0: a split garment is always cut, magnets go only where the wall holds them, you can place the cut and the magnets by hand, loose garments can be drawn in to the chest, and the Clothing tab's settings are in groups.
 
 **The cut always cuts.** In 0.8.0 a garment whose wall was too thin for the magnets was not cut at all: it came out as one STL and one object in the 3MF. The cut no longer depends on the magnets. A split garment is always two halves, the result line says so, and it says *NOT split* in plain words in the one case left, a cut that misses the garment.
 
@@ -11,6 +11,10 @@ Gus Gus Goose 0.9.0: a split garment is always cut, magnets go only where the wa
 **Drag the cut, and cut when you say.** The cut's sheet stays in the view and has three knobs: drag the middle one to slide the cut, the top one to lean it, the side one to turn it. Moving it is instant and cuts nothing. *Cut again* cuts the garment shown where the sheet is in a second or two, without fitting it again; *Fit* does it too.
 
 **No more plate under a thick hoodie with form fit.** A thick-walled model whose inside ends in a rounded closed bottom kept a thin leftover of that bottom, which printed as a flat bridge under the chest. That leftover is now carved away.
+
+**Draw a loose garment in.** A coat cut for a deeper chest or a wider neck used to stand off the goose, because the natural fit keeps a model's shape and only ever moved a wall outward. *Draw fabric in* (Fit group) moves the wall in to 1 mm off the body, at the front only or all round, by no more than the limit you set. The collar closes on the neck with it, so the result reminds you to check the head still goes through, or to split the garment.
+
+**The Clothing tab in groups.** The long list of settings is gone. Step 1 asks what you are making, *A shirt made here* or *A model I load*, and only the settings for that show. Step 2 holds them in four groups, one at a time: *Shape*, *Neck*, *Fabric* and *Split* for a shirt; *Fit*, *Neck*, *Adjust* and *Split* for a loaded model. The explanations are folded away under a line at the foot of each group. The *Make shirt* or *Fit loaded model* button and the result stay at the bottom of the column, always in reach. Saved builds open as before.
 
 **Portable, no installer.** Download the file for your system, unzip it where you want the app to live, and run it. Saved builds go in `Gus Gus Goose Library` next to the app; Settings (the gear) can move the library.
 

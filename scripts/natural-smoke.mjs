@@ -24,6 +24,21 @@ const page = await context.newPage();
 const errors = [];
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 page.on('pageerror', (e) => errors.push(String(e)));
+// The Clothing tab shows its settings a group at a time, so each control is reached through its group's tab, as by hand.
+const GROUPS = [
+  [/^#nat-(back|push|size|bottom|top|draw)|^#cloth-(fit|form-fit|thick|clear|hem|neck)\b/, 'fit'],
+  [/^#cloth-(collar|gap|spread|neckline|front|lean)/, 'neck'],
+  [/^#nat-(grab|apply|plain)|^\.handle-row|^#wrap-(turn|dx|dy|band|crop)/, 'adjust'],
+  [/^#cloth-(split|recut)/, 'split'],
+];
+for (const method of ['click', 'fill', 'check', 'uncheck', 'selectOption', 'dispatchEvent']) {
+  const plain = page[method].bind(page);
+  page[method] = async (selector, ...rest) => {
+    const group = GROUPS.find(([re]) => re.test(selector))?.[1];
+    if (group && !(await page.locator(`#cloth-groups [data-group="${group}"]`).evaluate((b) => b.classList.contains('active')))) await page.locator(`#cloth-groups [data-group="${group}"]`).click();
+    return plain(selector, ...rest);
+  };
+}
 const status = () => page.locator('#status').textContent();
 const result = () => page.locator('#cloth-result').textContent();
 const check = (ok, what) => { if (!ok) throw new Error(what); };
@@ -194,7 +209,6 @@ await page.screenshot({ path: join(out, 'natural-3d-dragged.png') });
 
 // 4. split in two with magnets
 await page.selectOption('#nat-back', 'open');
-await page.evaluate(() => { document.getElementById('cloth-split').closest('details').open = true; });
 await page.selectOption('#cloth-split', 'sides');
 const split = await fit();
 console.log('4.', split);
@@ -327,6 +341,14 @@ const behind = await fit();
 console.log('4c.', behind);
 check(behind.includes('behind the neck'), 'the room behind the neck was not made');
 await page.screenshot({ path: join(out, 'natural-4c-room-behind.png') });
+// 4d. loose fabric drawn in at the front: the limit shows once it is chosen, and the fit says how far the wall came in
+check(!(await page.locator('#nat-draw-max').isVisible()), 'the draw-in limit shows before drawing in is chosen');
+await page.selectOption('#nat-draw', 'front');
+check(await page.locator('#nat-draw-max').isVisible(), 'the draw-in limit does not show');
+const drawnIn = await fit();
+console.log('4d.', drawnIn);
+check(/drew the front in to the body by up to [\d.]+ mm/.test(drawnIn), 'the front was not drawn in');
+await page.selectOption('#nat-draw', 'none');
 await page.selectOption('#cloth-collar', 'tilt');
 await page.fill('#cloth-gap', '1');
 await page.dispatchEvent('#cloth-gap', 'input');
