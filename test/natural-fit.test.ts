@@ -326,3 +326,19 @@ test('loose fabric is drawn in to the body only when asked: at the front, or all
   assert.ok(drop.drawn < all.drawn - 2, `drew in ${drop.drawn} mm with the head to pass, ${all.drawn} without`);
   for (const lift of [10, 20, 30, 45]) assert.ok(drop.solid.intersect(goose.translate(0, 0, -lift)).volume() < 2, `lifted ${lift} mm it catches`);
 });
+
+test('with form fit the hem is drawn in with the front above it, though no body lies in front of it at its own height', async () => {
+  const goose = await bird(), g = await tube();
+  // from z=4 to 56: the body starts at z=10 and its underside is behind the neck's axis up to z=13, so over the hem's
+  // first 9 mm form fit's seat is empty toward the front
+  const o = { size: 1.3, bottom: 4, floor: 0, formFit: true, split: 'sides' as const, splitMagnets: 0 };
+  const loose = await naturalFit(g, goose, o), drawn = await naturalFit(g, goose, { ...o, drawIn: 30 });
+  assert.equal(drawn.solid.status(), 'NoError');
+  assert.ok(drawn.drawn > 3, `drew in ${drawn.drawn} mm`);
+  // how far the front (-y) came in, just above the hem and at the chest
+  const frontAt = (r: typeof loose, z: number) => r.solid.slice(z).bounds().min[1];
+  const hem = frontAt(drawn, 6) - frontAt(loose, 6), chest = frontAt(drawn, 42) - frontAt(loose, 42);
+  assert.ok(chest > 3, `the front came in ${chest} mm at the chest`);
+  assert.ok(hem > chest - 1.5, `the hem came in ${hem} mm under a front that came in ${chest} mm: it stands out`);
+  assert.ok(drawn.solid.intersect(goose).volume() < 1);
+});

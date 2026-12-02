@@ -517,8 +517,9 @@ async function naturalFitWork(garment: ManifoldT, goose: ManifoldT, opts: Natura
   // across the print. So the floor goes too, and only the floor: where the model's inside closes in faster going down
   // than 1 mm per mm it is carved back to that slope, never into the wall as thick as it is just above. Higher than
   // 3 mm above the bottom edge that is done with form fit only, and never past what the plain fit would carve.
+  // with form fit, the seat a garment that drops on would have: what the floor is carved back to, and what loose fabric is drawn in to
+  const drop = opts.formFit ? settle(sweepDown(inRange), true) : null;
   {
-    const drop = opts.formFit ? settle(sweepDown(inRange), true) : null;
     // the bottom edge itself, where the grid above has nothing: the model is read a hair above its edge
     const edgeIn = new Float32Array(N).fill(Infinity), edgeOut = new Float32Array(N);
     const edgePolys = garment.slice(gz0 + Math.min(0.15, gh / 4)).toPolygons() as [number, number][][];
@@ -588,7 +589,10 @@ async function naturalFitWork(garment: ManifoldT, goose: ManifoldT, opts: Natura
     for (let k = 0; k < K; k++) for (let i = 0; i < N; i++) {
       const j = k * N + i;
       if (rOut[j] <= 0) continue;
-      const body = seat.r[k][i];
+      // Form fit's seat is the body at this height alone, and under the chest that is far back or not there at all, which
+      // left the hem standing out below a front that was drawn in. The wall is drawn in to the shape that drops on, as
+      // without form fit: the chest's own line carried down to the hem.
+      const body = drop ? Math.max(seat.r[k][i], drop.r[k][i]) : seat.r[k][i];
       if (cored[k] || !Number.isFinite(rIn[j]) || body <= clearance + 0.35 || need[j] > 0) { free[j] = 0; continue; }
       // the front: all of it within 70° of the way the goose faces, none past 120°
       const off = Math.abs(wrapAngle((i / N) * Math.PI * 2 - front)) * (180 / Math.PI);
