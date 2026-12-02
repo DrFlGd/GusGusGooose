@@ -1,6 +1,7 @@
 // Headless test of the natural clothing fit in the built web app: a two-colour
 // garment (a tube with sleeves) is loaded on the Clothing tab, fitted with the
-// back open, with the back covered and split in two, then wrapped the old way;
+// back open, with the back covered and split in two (the cut placed, cut again, laid
+// flat with a magnet moved by hand, and exported as two halves), then wrapped the old way;
 // it is saved to the library and opened again after a reload, and a build
 // saved before the natural fit existed opens with the wrap. Run
 // `npx vite build` first.
@@ -223,24 +224,95 @@ const fb = await fit();
 check(fb.includes('split into 2 halves'), 'the front and back split did not happen');
 const fbVols = await halvesIn3mf('front and back');
 check(Math.abs(fbVols[0] - fbVols[1]) > 1, 'front and back halves should differ');
-// the cut placed by hand: the sheet shows it until the garment is made with it, and the halves follow it
+// the cut placed by hand: its sheet stays in the view, before and after the garment is made, and the seam is marked on the garment
 const cutShown = () => page.evaluate(() => window.__goose.cutShown);
-check(!(await cutShown()), 'the cut still shows after the garment was made with it');
+const cut = () => page.evaluate(() => window.__goose.cut);
+const frames = () => page.evaluate(() => window.__goose.frameCount);
+check(await cutShown(), 'the cut went out of the view once the garment was made');
+check((await cut()).split && (await cut()).seam, 'the seam is not marked on the garment');
+console.log('   the cut:', JSON.stringify({ ...(await cut()), sites: (await cut()).sites?.length, flatSites: undefined }));
 const setBox = async (id, v) => { await page.fill(id, v); await page.dispatchEvent(id, 'input'); await page.dispatchEvent(id, 'change'); };
+// placing it measures nothing and cuts nothing
+const measured = await frames();
 await setBox('#cloth-split-move', '6');
 await setBox('#cloth-split-lean', '12');
 check(await cutShown(), 'the cut does not show while it is being placed');
+check((await frames()) === measured, 'the model was measured again while the cut was only moved');
+check(!(await result()).startsWith('Cut in'), 'the garment was cut while the cut was only being placed');
+check(!(await page.isDisabled('#cloth-recut')), 'Cut again is not offered once the cut has moved');
 await page.screenshot({ path: join(out, 'natural-4-cut-placed.png') });
-const placedCut = await fit();
+// Cut again cuts the garment shown where the sheet is, without fitting it again
+const recut = async (button = '#cloth-recut') => {
+  await page.evaluate(() => { document.getElementById('cloth-result').textContent = ''; });
+  await page.click(button);
+  await page.waitForFunction(() => document.getElementById('cloth-result').textContent.startsWith('Cut in') || /failed/i.test(document.getElementById('status').textContent), null, { timeout: 300000 });
+  check((await result()).startsWith('Cut in'), await status());
+  return result();
+};
+const placedCut = await recut();
+console.log('   cut again:', placedCut);
 check(placedCut.includes('split into 2 halves'), 'the placed cut did not split the garment');
-check(!(await cutShown()), 'the cut still shows after the fit');
+check(await cutShown(), 'the cut went out of the view after Cut again');
 const placedVols = await halvesIn3mf('front and back, cut moved 6 mm back and leaned 12 degrees');
 check(placedVols[0] > fbVols[0] * 1.03 && placedVols[1] < fbVols[1], `moving the cut back did not grow the front half: ${placedVols} against ${fbVols}`);
+// a fit with the cut there gives the same halves
+check((await fit()).includes('split into 2 halves'), 'the fit with the placed cut did not split the garment');
+const refitVols = await halvesIn3mf('the same cut, fitted again');
+check(refitVols.every((v, i) => Math.abs(v - placedVols[i]) < 0.02 * placedVols[i]), `Cut again and a fit do not agree: ${placedVols} against ${refitVols}`);
+// STL gives a file per half
+const stls = [];
+const onDownload = (d) => stls.push(d.suggestedFilename());
+page.on('download', onDownload);
+await page.click('#export-fitted');
+await page.waitForFunction(() => /half|halves|two/.test(document.getElementById('status').textContent), null, { timeout: 30000 }).catch(() => {});
+await page.waitForTimeout(1500);
+page.off('download', onDownload);
+console.log('   STL files:', stls.join(', '), '|', await status());
+check(stls.length === 2 && stls[0].endsWith('.a.stl') && stls[1].endsWith('.b.stl'), `a split garment's STL export gave ${stls.join(', ') || 'nothing'}`);
+// the knobs on the sheet: dragging the middle one slides the cut
+await page.click('#view-side');
+await page.waitForTimeout(400);
+const knob = await page.evaluate(() => window.__goose.knobOnScreen('move'));
+check(knob, 'the knob that slides the cut is not in the view');
+await page.mouse.move(knob[0], knob[1]);
+await page.mouse.down();
+await page.mouse.move(knob[0] + 10, knob[1], { steps: 3 });
+await page.mouse.move(knob[0] + 20, knob[1], { steps: 3 });
+await page.mouse.up();
+const slid = Number(await page.inputValue('#cloth-split-move'));
+console.log('   the middle knob dragged 20 px: move', slid, 'mm');
+check(slid !== 6, 'dragging the knob did not move the cut');
+await page.click('#view-iso');
 await setBox('#cloth-split-move', '0');
 await setBox('#cloth-split-lean', '0');
 await page.screenshot({ path: join(out, 'natural-4-front-back.png') });
 await page.selectOption('#cloth-split', 'sides');
 await fit();
+// 4a. the cut laid flat: a magnet is taken away by a click and the garment cut with those left, another is put back by a
+// click on the green, and Place them for me goes back to the app's own
+await page.click('#cloth-split-view');
+await page.waitForFunction(() => window.__goose.cut.flat, null, { timeout: 60000 });
+const auto = await cut();
+check(auto.wall > 0 && auto.room > 0 && auto.sites.length === 6 && auto.flatSites.length === 6 && !auto.byHand, `the flat view does not show the cut and its six magnets: ${JSON.stringify({ ...auto, sites: auto.sites.length, flatSites: auto.flatSites.length })}`);
+const flatCount = () => page.locator('#cut-view [data-k="count"]').textContent();
+const clickCut = async (u, v) => { const p = await page.evaluate(([a, b]) => window.__goose.cutOnScreen(a, b), [u, v]); await page.mouse.click(p[0], p[1]); };
+await clickCut(auto.sites[0].u, auto.sites[0].v);
+check((await cut()).flatSites.length === 5 && (await cut()).byHand?.length === 5 && (await flatCount()).includes('placed by hand'), `a click on a magnet did not take it away: ${await flatCount()}`);
+await page.screenshot({ path: join(out, 'natural-4a-cut-flat.png') });
+const byHand = await recut('#cut-view [data-k="apply"]');
+console.log('4a.', byHand, '|', await flatCount());
+check(byHand.includes('split into 2 halves with 5 magnet pockets') && (await cut()).sites.length === 5, 'the garment was not cut with the five magnets left');
+await clickCut(auto.sites[0].u, auto.sites[0].v);
+check((await cut()).flatSites.length === 6, `a click where a magnet fits did not add one: ${await flatCount()}`);
+const replaced = await recut('#cut-view [data-k="auto"]');
+check(replaced.includes('with 6 magnet pockets') && !(await cut()).byHand, 'Place them for me did not go back to the magnets placed automatically');
+await page.click('#cut-view [data-k="close"]');
+check(!(await cut()).flat, 'the flat view did not close');
+// the halves pulled apart in the view: the garment itself is hidden for them, and comes back
+await page.check('#cloth-split-apart');
+await page.waitForTimeout(300);
+await page.screenshot({ path: join(out, 'natural-4a-apart.png') });
+await page.uncheck('#cloth-split-apart');
 // 4b. form fit with the halves, the neck 3 mm wider, and the head's room behind the neck: all three reach the natural fit
 await page.check('#cloth-form-fit');
 await page.fill('#cloth-gap', '3');
@@ -283,7 +355,15 @@ await page.screenshot({ path: join(out, 'natural-6-wrap.png') });
 // 7. saved with the natural fit and split in two, it comes back with both after a reload
 await page.selectOption('#cloth-fit', 'natural');
 await page.selectOption('#cloth-split', 'sides');
+await fit();
+// with a magnet taken away by hand, which is saved with it too
+await page.click('#cloth-split-view');
+await page.waitForFunction(() => window.__goose.cut.flat, null, { timeout: 60000 });
+const last = (await cut()).sites.at(-1);
+await clickCut(last.u, last.v);
+await page.click('#cut-view [data-k="close"]');
 const before = await fit();
+check(before.includes('with 5 magnet pockets'), `the fit did not keep the magnets placed by hand: ${before}`);
 await page.click('#save-library');
 await page.waitForSelector('#save-name');
 await page.fill('#save-name', 'Natural tube');
@@ -300,7 +380,7 @@ console.log('7.', JSON.stringify(reopened));
 check(reopened.fit === 'natural' && reopened.result.includes('opened'), 'the saved natural fit did not come back');
 check(await page.locator('.handle-row').count() === 1 && reopened.result.includes('slid along the body'), 'the saved handle did not come back');
 check(reopened.result.replace(/Done in [\d.]+ s/, '') === before.replace(/Done in [\d.]+ s/, ''), 'the reopened fit differs from the saved one');
-check(reopened.result.includes('split into 2 halves'), 'the saved split did not come back');
+check(reopened.result.includes('split into 2 halves with 5 magnet pockets') && (await cut()).byHand?.length === 5, 'the saved split or its magnets placed by hand did not come back');
 await halvesIn3mf('reopened from the library');
 
 // 8. the same build as it would have been saved before the natural fit existed (no fit choice in its settings) opens with the wrap;

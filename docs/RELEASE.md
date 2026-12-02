@@ -1,14 +1,16 @@
-Gus Gus Goose 0.8.0: split garments come out as two pieces, the cut can be placed by hand, and handles wait for Apply.
+Gus Gus Goose 0.9.0: a split garment is always cut, magnets go only where the wall holds them, and you can place the cut and the magnets by hand.
 
-**Split garments are two pieces in the 3MF.** A garment split into halves got its magnet pockets but the *3MF with colours* file still held it as one fused object, in either split direction. The file now holds the two halves as separate objects. If your slicer asks whether to load it as a single object with several parts, answer no. The STL export already gave one file per half; on the desktop app its two save dialogs now come one after the other.
+**The cut always cuts.** In 0.8.0 a garment whose wall was too thin for the magnets was not cut at all: it came out as one STL and one object in the 3MF. The cut no longer depends on the magnets. A split garment is always two halves, the result line says so, and it says *NOT split* in plain words in the one case left, a cut that misses the garment.
 
-**Place the cut.** Under *Split in two with magnets* there are three new fields: *Move the cut* slides it toward the back (front and back halves) or toward the left (left and right halves), *Turn it* swings it about the upright, and *Lean it* tips its top, for a garment that does not sit straight up and down. The cut shows in the view as a sheet while you place it, and the magnets follow it.
+**Two files, plainly two pieces.** On the desktop app the two STL halves now come from one Save dialog: pick the place for the first and the second is written beside it. In the 3MF the halves sit 12 mm apart, so a slicer shows two pieces. In the view a blue line marks the cut on the garment, rings mark the magnets, and *Show the two halves pulled apart* shows them as two.
 
-**No more bridge across the bottom with form fit.** A model with a closed bottom has it cut off before fitting, but a thin film of it could be left behind, and form fit showed that film as a flat bridge under the body. The closed bottom is now found exactly and removed whole.
+**Magnets only where the wall holds them.** A magnet goes in only where the disc has 0.6 mm of wall round it and behind it in both halves, so a 3 mm disc needs 4.2 mm of wall. *Magnets per seam* is now an upper limit: a thin garment gets fewer, or none, and the result says how many fit and what a disc would need. Tick *Add a round pad outside the wall* to give a thin wall a boss for the magnet instead.
 
-**Handles wait for Apply.** Dragging a handle no longer refits the garment each time you let go. The dot moves freely, the distance shows beside the cursor and on the handle's row, a line joins the part to where it will go, and the fit runs once when you press *Apply*.
+**Place the magnets yourself.** *Show the cut flat* lays the cut out as a drawing: the wall, and in green where a magnet fits. Click the green to add a magnet, click a magnet to take it away, drag one to move it, then *Cut with these magnets*. *Place them for me* goes back to the automatic ones.
 
-**Handles no longer move each other.** Moving a second handle used to drag the first one's part along with it. Each handle's part now goes exactly where its own dot says, and a handle you leave where it is holds its part in place while the others pull.
+**Drag the cut, and cut when you say.** The cut's sheet stays in the view and has three knobs: drag the middle one to slide the cut, the top one to lean it, the side one to turn it. Moving it is instant and cuts nothing. *Cut again* cuts the garment shown where the sheet is in a second or two, without fitting it again; *Fit* does it too.
+
+**No more plate under a thick hoodie with form fit.** A thick-walled model whose inside ends in a rounded closed bottom kept a thin leftover of that bottom, which printed as a flat bridge under the chest. That leftover is now carved away.
 
 **Portable, no installer.** Download the file for your system, unzip it where you want the app to live, and run it. Saved builds go in `Gus Gus Goose Library` next to the app; Settings (the gear) can move the library.
 

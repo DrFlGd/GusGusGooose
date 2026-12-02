@@ -49,3 +49,16 @@ test('tags are split on commas, trimmed and kept once ignoring case', async () =
   assert.ok(matches(meta, 'CHRISTMAS', 'Christmas'));
   assert.ok(!matches(meta, 'halloween', 'Christmas'));
 });
+
+test('the second half of a split garment is saved beside the first, under the name the first was given', async () => {
+  const { siblingNames } = await import('../src/web/library-store.ts');
+  // the name offered was kept
+  assert.deepEqual(siblingNames('shirt.a.stl', 'shirt.a.stl', ['shirt.b.stl']), ['shirt.b.stl']);
+  // another name, with the half's letter kept or dropped, or with no ending at all
+  assert.deepEqual(siblingNames('shirt.a.stl', 'red.a.stl', ['shirt.b.stl']), ['red.b.stl']);
+  assert.deepEqual(siblingNames('shirt.a.stl', 'red.stl', ['shirt.b.stl']), ['red.b.stl']);
+  assert.deepEqual(siblingNames('shirt.a.stl', 'red.STL', ['shirt.b.stl']), ['red.b.stl']);
+  assert.deepEqual(siblingNames('shirt.a.stl', 'red', ['shirt.b.stl']), ['red.b.stl']);
+  // never the first one's own name
+  for (const picked of ['shirt.a.stl', 'x.a.stl', 'x.stl', 'x', 'b.stl']) assert.notEqual(siblingNames('shirt.a.stl', picked, ['shirt.b.stl'])[0], picked);
+});

@@ -15,14 +15,15 @@ import { bounds, type Contour, type RGB } from '../vendor/contour.ts';
 import { decodeImage, type Raster } from '../vendor/trace.ts';
 import { parseSvg } from '../vendor/svg.ts';
 import { DEFAULT_IMAGE_SETTINGS, hex, prepareImage, traceWith, tracedPreview, type ImageSettings } from './prepare-image.ts';
-import { bytesJson, historyPath, isDesktop, jsonBytes, libraryStore, newId, pushVersion, safeName, saveExport, type BuildMeta, type BuildVersion } from './library-store.ts';
+import { bytesJson, historyPath, isDesktop, jsonBytes, libraryStore, newId, pushVersion, safeName, saveExport, saveExports, type BuildMeta, type BuildVersion } from './library-store.ts';
 import { canvasPng, LibraryView } from './library-view.ts';
 import { openSettings } from './settings-view.ts';
 import { decodePart, encodePart } from '../part-file.ts';
 import { PaintModel } from '../paint-model.ts';
 import { billOf, faceMatrix, fitFace, type Bill, type FaceKind, type FacePlacement } from '../face.ts';
 import { DEFAULT_NECK, fitOnNeck, makeNeckBand, SLOT_SKIN, type NeckBand, type NeckOptions } from '../neck.ts';
-import { contourGarment, wrapGarment, cavityProfile, wrapFrame, trimGarment, halvesOfMesh, splitCut, type Cavity, type GarmentOptions, type SplitPlane, type WrapOptions } from '../clothing.ts';
+import { contourGarment, wrapGarment, cavityProfile, wrapFrame, trimGarment, halvesOfMesh, meshOfHalves, splitCut, splitGarment, cutPoint, DEFAULT_GARMENT, type Cavity, type CutKit, type GarmentOptions, type SplitCut, type SplitPlane, type WrapOptions } from '../clothing.ts';
+import { createCutView } from './cut-view.ts';
 import { naturalFit, naturalFrame, naturalGrab, type NaturalHandle, type NaturalOptions } from '../natural-fit.ts';
 import { expandRuns, type GooseColors } from '../goose-colors.ts';
 import { addMagnetHole } from '../hole.ts';
@@ -188,7 +189,9 @@ function resize() {
 }
 new ResizeObserver(() => { resize(); idMap = null; drawOverlay(); }).observe(view);
 resize();
-renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+/** work done before each frame is drawn (the knobs of a cut follow the view) */
+let eachFrame: (() => void) | null = null;
+renderer.setAnimationLoop(() => { controls.update(); eachFrame?.(); renderer.render(scene, camera); });
 
 function toGeometry(mesh: IndexedMesh): THREE.BufferGeometry {
   const g = new THREE.BufferGeometry();
@@ -650,7 +653,7 @@ function clearModel() {
   retire(gone);
   updatePaintButton();
   accessoryMesh = null;
-  garmentParts = null; garmentSplit = null;
+  writeSites(null);
   loadSerial++;
   if (accessoryObject) { accessoryPivot.remove(accessoryObject); accessoryObject.geometry.dispose(); accessoryObject = null; gizmo.detach(); }
   if (ghost) { scene.remove(ghost); ghost.geometry.dispose(); ghost = null; cropKey = ''; }
@@ -1062,7 +1065,7 @@ $<HTMLSelectElement>('gen-shape').onchange = (e) => {
 // for finding leaks from the console: how many engine solids were made, given back, and made outside any scope
 (window as unknown as { engineHandles: typeof handleCounts }).engineHandles = handleCounts;
 function retire(...old: unknown[]) {
-  const inUse = handlesIn([rawModel, accessoryManifold, baseManifold, decorationManifold, gooseManifold, fitted, fittedBand, neckBand, flatResult]);
+  const inUse = handlesIn([rawModel, accessoryManifold, baseManifold, decorationManifold, gooseManifold, fitted, fittedBand, neckBand, flatResult, garmentCut?.whole]);
   for (const h of handlesIn(old)) if (!inUse.has(h)) release(h);
 }
 
@@ -1324,8 +1327,12 @@ function clearFitted() {
   if (paint && fitted && fittedFrame && paint.painted) carry = { paint, ...fittedFrame };
   fittedFrame = null;
   if (fittedObject) { scene.remove(fittedObject); fittedObject.traverse((o) => (o as THREE.Mesh).geometry?.dispose()); fittedObject = null; }
-  const gone = [fitted, fittedBand];
+  const gone = [fitted, fittedBand, garmentCut];
   fitted = null;
+  garmentCut = null; garmentSplit = null;
+  renderSeam();
+  showApart();
+  cutView.hide();
   // the band goes back to the one the options make, with its tabs at full length
   if (fittedBand && neckBand) showBand(neckBand.band);
   fittedBand = null;
@@ -1357,16 +1364,18 @@ function updateExports() {
     info = `${what}: ${paint.count.toLocaleString()} faces, ${used} colour${used === 1 ? '' : 's'}.`;
     if (paint.trees.size) info += ` ${paint.trees.size.toLocaleString()} face${paint.trees.size === 1 ? ' is' : 's are'} painted in part, which Bambu Studio, OrcaSlicer and PrusaSlicer read from the 3MF.`;
     if (fittedBand) info += ' The neck band is its own part: a second STL, or a second part in the 3MF.';
-    if (!fitted && garmentParts) info += garmentSplit ? ` It is in ${garmentParts.length} halves: the 3MF holds them as two objects, STL gives one file per half.` : ` STL gives ${garmentParts.length} files, one per half.`;
+    if (!fitted && garmentSplit) info += ' It is in two halves: the 3MF holds them as two objects, set a little apart, and STL gives one file per half (a and b), both saved where you choose for the first.';
+    else if (!fitted && garmentKind && $<HTMLSelectElement>('cloth-split').value !== 'none') info += ' It is NOT split: one piece.';
   }
   $('export-info').textContent = info;
 }
 
 /** Shows `mesh` as the fitted part, with per-face paint colours: `faceMaterial` when known, else carried over from the part shown before. */
-function showFitted(mesh: IndexedMesh, faceMaterial?: Uint8Array) {
+function showFitted(mesh: IndexedMesh, faceMaterial?: Uint8Array, keepPaint = false) {
   const previous = paint;
   paint = new PaintState(mesh, palette);
-  if (faceMaterial) paint.setFaces(faceMaterial);
+  // the same part cut another way (`keepPaint`) keeps what was painted on it
+  if (faceMaterial && !(keepPaint && previous?.painted)) paint.setFaces(faceMaterial);
   else if (previous?.painted) paint.carryFrom(previous); // by nearest point of the old part's paint
   if (fittedObject) { scene.remove(fittedObject); fittedObject.traverse((o) => (o as THREE.Mesh).geometry?.dispose()); }
   fittedObject = new THREE.Mesh(paint.geometry, fittedMaterial);
@@ -1488,7 +1497,7 @@ $('fit').onclick = () => { void runFit(); };
 /** STL: the fitted part (plus the neck band as a second file), or a garment, one file per half when it is split. */
 $('export-fitted').onclick = () => {
   if (!paint) return;
-  if (!fitted && garmentParts) { downloadAll(garmentParts.map((p, i) => [`${garmentName}.${'ab'[i] ?? i}.stl`, serializeStl(p)])); return; }
+  if (!fitted && garmentSplit) { downloadAll(halvesOfMesh(paint.mesh, garmentSplit).map((h, i) => [`${garmentName}.${'ab'[i]}.stl`, serializeStl(h.mesh)])); return; }
   const files: [string, Uint8Array][] = [[`${exportName()}.stl`, serializeStl(paint.mesh)]];
   if (fittedBand) files.push(['accessory.neck.band.stl', serializeStl(fromManifold(fittedBand))]);
   downloadAll(files);
@@ -1570,8 +1579,14 @@ function painted3mf(): { bytes: Uint8Array; note: string } {
   if (!fitted && garmentSplit) {
     // a split garment: each half an object of its own, with the paint that is on it
     const halves = halvesOfMesh(part.mesh, garmentSplit, part.faceMaterial, part.paintCodes);
-    const parts = halves.map((h, i) => ({ name: `${garmentName} half ${'AB'[i]}`, material: 0, mesh: h.mesh, faceMaterial: h.faceMaterial, paintCodes: h.perFace }));
-    return { bytes: write3mfParts(parts, palette, garmentName, true), note: `3MF exported with the two halves as separate objects, with colours: ${names}.` };
+    // set apart across the cut, so a slicer shows two pieces and not one garment
+    const [nx, ny] = garmentSplit.normal, level = Math.hypot(nx, ny) || 1, APART = 6;
+    const parts = halves.map((h, i) => {
+      const positions = Float32Array.from(h.mesh.positions), dx = ((i ? -1 : 1) * APART * nx) / level, dy = ((i ? -1 : 1) * APART * ny) / level;
+      for (let v = 0; v < positions.length; v += 3) { positions[v] += dx; positions[v + 1] += dy; }
+      return { name: `${garmentName} half ${'AB'[i]}`, material: 0, mesh: { positions, triangles: h.mesh.triangles }, faceMaterial: h.faceMaterial, paintCodes: h.perFace };
+    });
+    return { bytes: write3mfParts(parts, palette, garmentName, true), note: `3MF exported with the two halves as separate objects, ${2 * APART} mm apart, with colours: ${names}.` };
   }
   if (fittedBand) {
     // the painted accessory and the band as two parts of one object
@@ -2040,6 +2055,8 @@ function setTab(name: string) {
   if (lib) void library.show();
   guides.visible = name === 'clothing';
   updateCutGuide();
+  showSeam();
+  if (name !== 'clothing') cutView.hide();
   // magnet positions are not for clothing: the list goes on the Clothing tab, and while a garment is being painted
   $('points-section').classList.toggle('hidden', name === 'clothing' || (name === 'paint' && !!garmentKind && !fitted));
   // a model changes use with the tab (unless something is already fitted): a garment carries no puck, an accessory may need one
@@ -2056,6 +2073,7 @@ function setTab(name: string) {
   slotsGroup.visible = name === 'goose';
   accessoryPivot.visible = name !== 'goose';
   if (fittedObject) fittedObject.visible = name !== 'goose';
+  showApart();
   if (name === 'goose' && !slotsBuilt && !figureBuilt && !slotsBuilding) void buildSlotsNow();
   if (name !== 'accessory') { showGizmo(false); setMoveMode(false); }
   drawOverlay();
@@ -2164,6 +2182,7 @@ function garmentOptions(): Partial<WrapOptions> {
     split: $<HTMLSelectElement>('cloth-split').value as GarmentOptions['split'], formFit: $<HTMLInputElement>('cloth-form-fit').checked,
     splitMagnets: num('cloth-split-magnets'), splitMagnetDiameter: num('cloth-split-magnet-dia'), splitMagnetThickness: num('cloth-split-magnet-thick'),
     splitMove: num('cloth-split-move'), splitTurn: num('cloth-split-turn'), splitLean: num('cloth-split-lean'),
+    splitPads: $<HTMLInputElement>('cloth-split-pads').checked, splitSites: readSites() ?? undefined,
     keepTop: num('cloth-keep-top'), liner: num('cloth-liner'), smoothModel: num('cloth-smooth-model'), garmentTurn: num('wrap-turn'), garmentShift: [num('wrap-dx'), num('wrap-dy')],
     garmentBand: [num('wrap-band-lo'), $<HTMLInputElement>('wrap-band-hi').value === '' ? Infinity : num('wrap-band-hi')],
     garmentCrop: [num('wrap-crop-l'), num('wrap-crop-r'), num('wrap-crop-f'), num('wrap-crop-b')],
@@ -2187,7 +2206,7 @@ function naturalOptions(): NaturalOptions {
     clearance: o.clearance, minWall: Math.max(0.4, o.thickness ?? 1.2), collar: o.collar,
     collarGap: o.collarGap, neckSpread: o.neckSpread, neckSpreadHeight: o.neckSpreadHeight, formFit: o.formFit,
     split: o.split, splitMagnets: o.splitMagnets, splitMagnetDiameter: o.splitMagnetDiameter, splitMagnetThickness: o.splitMagnetThickness,
-    splitMove: o.splitMove, splitTurn: o.splitTurn, splitLean: o.splitLean,
+    splitMove: o.splitMove, splitTurn: o.splitTurn, splitLean: o.splitLean, splitPads: o.splitPads, splitSites: o.splitSites,
     tags: o.tags, handles: readHandles(),
   };
 }
@@ -2203,6 +2222,22 @@ function updateFitControls() {
   if (!natural) setGrabMode(false);
   renderHandleList();
   renderHandleMarks();
+}
+/** where the loaded model stands for the natural fit, kept per model and placing (see `frameNow`) */
+let frameCount = 0;
+let frameMemo: { garment: ManifoldT; goose: ManifoldT; key: string; frame: ReturnType<typeof naturalFrame> } | null = null;
+/**
+ * Where the loaded model stands for the natural fit. Measuring it slices the model, which takes a moment on a large
+ * one, so it is measured once per model and placing: the cut, the ghost and the handle marks then move without waiting.
+ */
+function frameNow() {
+  const n = naturalOptions();
+  const key = JSON.stringify([n.bottom, n.top, n.size, n.turn, n.garmentShift, n.garmentBand, n.garmentCrop, n.plain]);
+  if (!frameMemo || frameMemo.garment !== accessoryManifold || frameMemo.goose !== gooseManifold || frameMemo.key !== key) {
+    frameMemo = { garment: accessoryManifold!, goose: gooseManifold, key, frame: naturalFrame(accessoryManifold!, gooseManifold, n) };
+    frameCount++;
+  }
+  return frameMemo.frame;
 }
 /** set when a build from before the natural fit was opened with the wrap chosen for it: the next model loaded by hand goes back to the natural fit */
 let legacyWrap = false;
@@ -2273,7 +2308,7 @@ function renderHandleMarks() {
   const list = readHandles();
   const target = tab === 'clothing' && clothFit() === 'natural' && accessoryManifold && gooseManifold && list.length ? handleTarget() : null;
   if (!target) return;
-  const { axis, front } = naturalFrame(accessoryManifold!, gooseManifold, naturalOptions());
+  const { axis, front } = frameNow();
   const ray = new THREE.Raycaster();
   // the garment's outside along a direction from the axis at a height
   const outside = (th: number, z: number) => {
@@ -2453,7 +2488,7 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
     link: (handleGroup.children.find((c) => c.userData.link === activeHandle) as THREE.Line | undefined) ?? null,
     before: held ? pendingMove(held) : { up: 0, around: 0 },
     plane: new THREE.Plane().setFromNormalAndCoplanarPoint(camera.getWorldDirection(new THREE.Vector3()).negate(), best.position),
-    axis: naturalFrame(accessoryManifold, gooseManifold, naturalOptions()).axis,
+    axis: frameNow().axis,
   };
   for (const [n, el] of [...$('nat-handle-list').children].entries()) el.classList.toggle('active', n === activeHandle);
 });
@@ -2528,7 +2563,7 @@ function wrapPreview() {
     ghost.matrixAutoUpdate = false;
     scene.add(ghost);
   }
-  ghost.matrix.fromArray(natural ? naturalFrame(accessoryManifold, gooseManifold, naturalOptions()).matrix : wrapFrame(accessoryManifold, cavity!, o).matrix);
+  ghost.matrix.fromArray(natural ? frameNow().matrix : wrapFrame(accessoryManifold, cavity!, o).matrix);
   ghost.visible = !fittedObject;
   if (accessoryObject) accessoryObject.visible = false;
   renderHandleMarks();
@@ -2551,7 +2586,7 @@ function updateGuides() {
 }
 for (const id of ['cloth-hem', 'cloth-neck']) $<HTMLInputElement>(id).oninput = updateGuides;
 
-// ---------- the cut of a split garment: a sheet in the view while it is being placed ----------
+// ---------- the cut of a split garment: a sheet in the view with knobs to place it, the seam on the garment, the cut laid flat ----------
 const cutGuide = new THREE.Group();
 {
   const colour = 0xf2b84b;
@@ -2565,40 +2600,308 @@ const cutGuide = new THREE.Group();
 cutGuide.matrixAutoUpdate = false;
 cutGuide.visible = false;
 scene.add(cutGuide);
-const cutKey = (o: Partial<GarmentOptions>) => JSON.stringify([o.split, o.splitMove, o.splitTurn, o.splitLean]);
-/** the cut the garment shown was made with: the sheet goes once the garment has it, and comes back when the cut is changed */
-let cutFittedKey = '';
+/** where the garment shown is cut (a line round the wall on the cut) and its magnets (a ring each) */
+const seamGroup = new THREE.Group();
+seamGroup.visible = false;
+scene.add(seamGroup);
+const seamMaterial = new THREE.LineBasicMaterial({ color: 0x1d7bff, depthTest: false, transparent: true, opacity: 0.9 });
+const magnetMaterial = new THREE.LineBasicMaterial({ color: 0xff7a00, depthTest: false, transparent: true, opacity: 0.95 });
+
+/** The magnets placed by hand, as [u, v] on the cut; null while they are placed automatically. They live in a hidden field, so a saved build carries them. */
+function readSites(): [number, number][] | null {
+  const raw = $<HTMLInputElement>('cloth-split-sites').value;
+  if (!raw) return null;
+  try {
+    const v = JSON.parse(raw);
+    return Array.isArray(v) ? v.filter((p) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1])).map((p) => [p[0], p[1]] as [number, number]) : null;
+  } catch { return null; }
+}
+function writeSites(sites: [number, number][] | null) { $<HTMLInputElement>('cloth-split-sites').value = sites ? JSON.stringify(sites) : ''; }
+
+/** Everything a cut depends on: where it goes, and its magnets. */
+const cutKey = (o: Partial<GarmentOptions>) => JSON.stringify(!o.split || o.split === 'none' ? ['none'] : [o.split, o.splitMove, o.splitTurn, o.splitLean, o.splitSites ?? o.splitMagnets, o.splitMagnetDiameter, o.splitMagnetThickness, !!o.splitPads]);
+/** Where a cut goes, whatever its magnets. */
+const placeKey = (o: Partial<GarmentOptions>) => JSON.stringify([o.split, o.splitMove, o.splitTurn, o.splitLean]);
+/** the cut the garment shown was made with, and where it was placed */
+let cutFittedKey = '', cutPlacedKey = '';
+/** the garment shown before it was cut, with the frame its cut is placed in: what Cut again works on */
+let garmentCut: CutKit | null = null;
+/** what the last cut said about itself, and the disc it was made for */
+let cutNote = '', cutDisc = 3;
+/** the cut as the sheet shows it, with the sheet's size */
+let cutNow: { cut: SplitCut; width: number; height: number } | null = null;
 /** the body's axis for a shirt or the wrap, kept per hem, neck and lean (it takes a moment to measure) */
 let cutCavKey = '', cutCav: Cavity | null = null, cutTimer = 0;
-/** Shows the cut where the next fit will make it, or hides it: no split, another tab, or the garment shown is already cut there. */
+/**
+ * Shows the cut where it will be made, or hides it (no split, another tab, or its box unticked). Only the sheet
+ * moves: nothing is cut until the garment is made or Cut again is pressed.
+ */
 function updateCutGuide() {
   const o = garmentOptions();
-  if (tab !== 'clothing' || !gooseManifold || !o.split || o.split === 'none' || (fittedObject && cutKey(o) === cutFittedKey)) { cutGuide.visible = false; return; }
+  updateRecut(o);
+  cutNow = null;
+  const off = () => { cutGuide.visible = false; placeKnobs(); };
+  if (tab !== 'clothing' || !gooseManifold || !o.split || o.split === 'none' || !$<HTMLInputElement>('cloth-split-show').checked) return off();
   let cav: Pick<Cavity, 'centre' | 'front' | 'shear'>, hem = o.hem!, neck = o.neck!;
-  if (accessoryManifold && clothFit() === 'natural') {
+  if (fittedObject && garmentCut) {
+    // the garment shown: the cut goes where Cut again would make it
+    cav = garmentCut.frame;
+    hem = garmentCut.hem; neck = garmentCut.neck;
+  } else if (accessoryManifold && clothFit() === 'natural') {
     // a loaded model keeps its shape about the axis through the neck, from its own bottom to its top
-    const f = naturalFrame(accessoryManifold, gooseManifold, naturalOptions());
+    const f = frameNow();
     cav = { centre: f.axis, front: f.front, shear: { sx: 0, sy: 0, z0: f.span[0] } };
     [hem, neck] = f.span;
   } else {
-    if (neck <= hem) { cutGuide.visible = false; return; }
+    if (neck <= hem) return off();
     const key = [o.hem, o.neck, o.axisToNeck, o.frontOffset].join('/');
     if (key !== cutCavKey || !cutCav) {
       cutCavKey = key;
       cutCav = null;
-      cutGuide.visible = false;
       clearTimeout(cutTimer);
       cutTimer = window.setTimeout(() => { cutCav = cavityProfile(gooseManifold, o); updateCutGuide(); }, 60);
-      return;
+      return off();
     }
     cav = cutCav;
   }
   const cut = splitCut(cav, { ...o, split: o.split, hem, neck });
-  const across = new THREE.Vector3(...cut.across).multiplyScalar(170), up = new THREE.Vector3(...cut.up).multiplyScalar(neck - hem + 36);
-  cutGuide.matrix.makeBasis(across, up, new THREE.Vector3(...cut.normal)).setPosition(...cut.pivot);
+  const width = 170, height = neck - hem + 36;
+  cutGuide.matrix.makeBasis(new THREE.Vector3(...cut.across).multiplyScalar(width), new THREE.Vector3(...cut.up).multiplyScalar(height), new THREE.Vector3(...cut.normal)).setPosition(...cut.pivot);
+  cutNow = { cut, width, height };
   cutGuide.visible = true;
+  placeKnobs();
 }
-for (const id of ['cloth-split', 'cloth-split-move', 'cloth-split-turn', 'cloth-split-lean', 'cloth-lean', 'cloth-front']) for (const ev of ['input', 'change']) $(id).addEventListener(ev, updateCutGuide);
+for (const id of ['cloth-split', 'cloth-split-move', 'cloth-split-turn', 'cloth-split-lean', 'cloth-lean', 'cloth-front', 'cloth-split-show', 'cloth-split-magnets', 'cloth-split-magnet-dia', 'cloth-split-magnet-thick', 'cloth-split-pads']) for (const ev of ['input', 'change']) $(id).addEventListener(ev, updateCutGuide);
+// magnets placed by hand belong to the kind of cut they were placed on
+$('cloth-split').addEventListener('change', () => { writeSites(null); updateCutGuide(); refreshCutView(); });
+
+// the knobs on the sheet: the middle one slides the cut, the top one leans it, the side one turns it
+const knobBox = $('cut-knobs');
+const knobs = [...knobBox.querySelectorAll<HTMLButtonElement>('.cut-knob')];
+const KNOB_FIELD: Record<string, string> = { move: 'cloth-split-move', lean: 'cloth-split-lean', turn: 'cloth-split-turn' };
+function knobPoint(k: string): THREE.Vector3 | null {
+  if (!cutNow) return null;
+  const { cut, width, height } = cutNow;
+  const p = new THREE.Vector3(...cut.pivot);
+  if (k === 'lean') p.addScaledVector(new THREE.Vector3(...cut.up), height / 2);
+  if (k === 'turn') p.addScaledVector(new THREE.Vector3(...cut.across), width / 2);
+  return p;
+}
+/** A point of the scene on the view, in pixels from its top left; null when it is behind the camera. */
+function onStage(w: THREE.Vector3): [number, number] | null {
+  const v = w.clone().project(camera);
+  if (v.z < -1 || v.z > 1) return null;
+  return [((v.x + 1) / 2) * renderer.domElement.clientWidth, ((1 - v.y) / 2) * renderer.domElement.clientHeight];
+}
+function placeKnobs() {
+  const on = cutGuide.visible && !!cutNow && !garmentBusy;
+  knobBox.classList.toggle('hidden', !on);
+  if (!on) return;
+  for (const b of knobs) {
+    const at = onStage(knobPoint(b.dataset.k!)!);
+    b.classList.toggle('off', !at);
+    if (at) b.style.transform = `translate(${at[0].toFixed(1)}px, ${at[1].toFixed(1)}px)`;
+  }
+}
+eachFrame = placeKnobs;
+let knobDrag: { k: string; b: HTMLButtonElement; id: string; x: number; y: number; start: number; per: [number, number]; arm: number } | null = null;
+const knobWords = (k: string, v: number) => (k === 'move' ? `Move ${v} mm` : k === 'lean' ? `Lean ${v}°` : `Turn ${v}°`);
+for (const b of knobs) {
+  b.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || !cutNow) return;
+    const k = b.dataset.k!, at = knobPoint(k)!;
+    const a = onStage(at), n = onStage(at.clone().addScaledVector(new THREE.Vector3(...cutNow.cut.normal), 10));
+    if (!a || !n) return;
+    e.preventDefault();
+    // how the cut's own direction (across itself) runs on the screen, pixels per mm
+    const per: [number, number] = [(n[0] - a[0]) / 10, (n[1] - a[1]) / 10];
+    if (Math.hypot(...per) < 0.25) { status('Turn the view until you see the cut from its edge, then drag: the knobs move it across itself.'); return; }
+    b.setPointerCapture(e.pointerId);
+    b.classList.add('dragging');
+    const id = KNOB_FIELD[k];
+    knobDrag = { k, b, id, x: e.clientX, y: e.clientY, start: boxNumber(id) || 0, per, arm: k === 'lean' ? cutNow.height / 2 : cutNow.width / 2 };
+  });
+  b.addEventListener('pointermove', (e) => {
+    if (!knobDrag || knobDrag.b !== b) return;
+    const { k, id, start, per, arm } = knobDrag;
+    const d = ((e.clientX - knobDrag.x) * per[0] + (e.clientY - knobDrag.y) * per[1]) / (per[0] * per[0] + per[1] * per[1]); // mm across the cut
+    const field = $<HTMLInputElement>(id);
+    // the cut slides against its normal as Move grows, and its top and its side swing against it as Lean and Turn grow
+    const raw = k === 'move' ? start - d : start - (Math.atan2(d, arm) * 180) / Math.PI;
+    const v = Math.min(Number(field.max), Math.max(Number(field.min), k === 'move' ? Math.round(raw * 2) / 2 : Math.round(raw)));
+    if (String(v) !== field.value) { field.value = String(v); field.dispatchEvent(new Event('input', { bubbles: true })); }
+    handleTip.textContent = knobWords(k, v);
+    handleTip.style.left = `${e.clientX + 16}px`;
+    handleTip.style.top = `${e.clientY - 12}px`;
+    handleTip.classList.remove('hidden');
+  });
+  const done = () => {
+    if (!knobDrag || knobDrag.b !== b) return;
+    const { k, id } = knobDrag;
+    knobDrag = null;
+    b.classList.remove('dragging');
+    handleTip.classList.add('hidden');
+    $<HTMLInputElement>(id).dispatchEvent(new Event('change', { bubbles: true }));
+    status(`${knobWords(k, boxNumber(id) || 0)}. ${garmentCut && fittedObject ? 'Press Cut again to cut the garment there.' : 'The garment is cut there when you make it.'}`);
+  };
+  b.addEventListener('pointerup', done);
+  b.addEventListener('pointercancel', done);
+}
+
+/** Draws the seam of the garment shown: the wall on its cut, and a ring for each magnet. */
+function renderSeam() {
+  for (const c of [...seamGroup.children]) { seamGroup.remove(c); (c as THREE.Line).geometry.dispose(); }
+  const kit = garmentCut;
+  if (kit?.cut && kit.section && garmentSplit && fittedObject) {
+    const cut = kit.cut, at = (u: number, v: number) => new THREE.Vector3(...cutPoint(cut, u, v));
+    const wall: THREE.Vector3[] = [];
+    for (const loop of kit.section.outline) loop.forEach(([u, v], i) => { const [u2, v2] = loop[(i + 1) % loop.length]; wall.push(at(u, v), at(u2, v2)); });
+    const rings: THREE.Vector3[] = [];
+    for (const m of kit.sites ?? []) for (let i = 0; i < 24; i++) {
+      const a = (i / 24) * Math.PI * 2, b = ((i + 1) / 24) * Math.PI * 2, r = cutDisc / 2;
+      rings.push(at(m.u + r * Math.cos(a), m.v + r * Math.sin(a)), at(m.u + r * Math.cos(b), m.v + r * Math.sin(b)));
+    }
+    const lines = [new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(wall), seamMaterial), new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(rings), magnetMaterial)];
+    for (const l of lines) l.renderOrder = 16;
+    seamGroup.add(...lines);
+  }
+  showSeam();
+}
+/** The seam shows on the Clothing tab, where the cut is placed. */
+function showSeam() { seamGroup.visible = seamGroup.children.length > 0 && tab === 'clothing'; }
+
+/** the two halves of the garment shown, pulled apart across the cut: a look at them as the two pieces they are */
+const apartGroup = new THREE.Group();
+scene.add(apartGroup);
+function showApart() {
+  for (const c of [...apartGroup.children]) { apartGroup.remove(c); (c as THREE.Mesh).geometry.dispose(); }
+  const on = $<HTMLInputElement>('cloth-split-apart').checked && tab === 'clothing' && !!garmentSplit && !!paint && !!fittedObject && !fitted;
+  if (fittedObject) fittedObject.visible = tab !== 'goose' && !on;
+  if (!on) return;
+  const [nx, ny] = garmentSplit!.normal, level = Math.hypot(nx, ny) || 1, GAP = 9;
+  const colours = palette.map((m) => new THREE.Color(m.color));
+  halvesOfMesh(paint!.mesh, garmentSplit!, paint!.faceMaterial).forEach((h, i) => {
+    // each face in its main colour; the second half a shade darker, so the two read as two
+    const T = h.mesh.triangles, P = h.mesh.positions, pos = new Float32Array(T.length * 3), col = new Float32Array(T.length * 3), shade = i ? 0.74 : 1;
+    for (let c = 0; c < T.length; c++) {
+      const v = T[c] * 3, k = colours[h.faceMaterial![Math.floor(c / 3)]] ?? colours[0];
+      pos[c * 3] = P[v]; pos[c * 3 + 1] = P[v + 1]; pos[c * 3 + 2] = P[v + 2];
+      col[c * 3] = k.r * shade; col[c * 3 + 1] = k.g * shade; col[c * 3 + 2] = k.b * shade;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    g.computeVertexNormals();
+    const m = new THREE.Mesh(g, fittedMaterial);
+    m.position.set(((i ? -1 : 1) * GAP * nx) / level, ((i ? -1 : 1) * GAP * ny) / level, 0);
+    apartGroup.add(m);
+  });
+}
+$('cloth-split-apart').addEventListener('change', showApart);
+
+/** Cut again is live when there is a garment and its cut is not the one the settings ask for. */
+function updateRecut(o: Partial<GarmentOptions> = garmentOptions()) {
+  const b = $<HTMLButtonElement>('cloth-recut'), view = $<HTMLButtonElement>('cloth-split-view');
+  const have = !!garmentCut && !!fittedObject, pending = have && cutKey(o) !== cutFittedKey;
+  b.disabled = !pending || garmentBusy;
+  b.classList.toggle('primary', pending);
+  b.title = !have ? 'Make or fit the garment first' : pending ? 'Cuts the garment shown where the cut is now, without fitting it again' : 'The garment shown is already cut this way';
+  view.disabled = !have || !o.split || o.split === 'none';
+  view.title = !have ? 'Make or fit the garment first' : view.disabled ? 'Choose a split first' : 'Lays the cut flat: see where the wall can hold a magnet, and place them yourself';
+}
+
+/** What a fit or a cut leaves for the next cut: the halves, the seam, the buttons. */
+function takeCut(kit: CutKit | null | undefined, plane: SplitPlane | undefined, o: Partial<GarmentOptions>, notes: string[]) {
+  const old = garmentCut;
+  garmentCut = kit ?? null;
+  if (old && old.whole !== garmentCut?.whole) retire(old);
+  garmentSplit = plane ?? null;
+  cutFittedKey = cutKey(o);
+  cutPlacedKey = placeKey(o);
+  cutDisc = boxNumber('cloth-split-magnet-dia') || 3;
+  cutNote = notes.filter((n) => /split/i.test(n)).join('; ');
+  renderSeam();
+  showApart();
+  updateCutGuide();
+  refreshCutView();
+}
+
+/** Cuts the garment shown again, where the cut is now and with the magnets as they are set: the fit itself stays. */
+async function recut() {
+  const kit = garmentCut;
+  if (!kit || !fittedObject || garmentBusy) return;
+  const o = garmentOptions();
+  garmentBusy = true;
+  updateRecut(o);
+  placeKnobs();
+  status(o.split && o.split !== 'none' ? 'Cutting the garment…' : 'Putting the garment back in one piece…');
+  await new Promise((r) => setTimeout(r, 20));
+  try {
+    const t0 = performance.now(), notes: string[] = [];
+    const tagged = (m: ManifoldT) => (modelTags && garmentKind === 'wrap' ? fromManifoldTagged(m, modelTags.firstID, modelTags.count, modelTags.fallback ?? 0) : { mesh: fromManifold(m), faceMaterial: undefined as Uint8Array | undefined });
+    let out: { mesh: IndexedMesh; faceMaterial?: Uint8Array }, plane: SplitPlane | undefined;
+    const next: CutKit = { whole: kit.whole, frame: kit.frame, hem: kit.hem, neck: kit.neck };
+    if (o.split && o.split !== 'none') {
+      const r = await splitGarment(kit.whole, kit.frame, { ...DEFAULT_GARMENT, ...o, hem: kit.hem, neck: kit.neck } as GarmentOptions, notes);
+      plane = r.plane;
+      out = plane ? meshOfHalves(r.parts, modelTags && garmentKind === 'wrap' ? modelTags : undefined) : tagged(kit.whole);
+      Object.assign(next, { cut: r.cut, section: r.section, sites: r.sites });
+      retire(r); // the halves are kept as a mesh; the uncut garment stays for the next cut
+    } else out = tagged(kit.whole);
+    showFitted(out.mesh, out.faceMaterial, true);
+    takeCut(next, plane, o, notes);
+    const secs = ((performance.now() - t0) / 1000).toFixed(1);
+    $('cloth-result').textContent = `Cut in ${secs} s. ${notes.join('; ') || 'One piece, not split.'}`;
+    updateExports();
+    status(plane ? `The garment is in two halves. ${cutNote}.` : notes.join('; ') || 'The garment is in one piece.');
+  } catch (err) {
+    status(`The cut failed: ${(err as Error).message}`);
+  } finally {
+    garmentBusy = false;
+    updateRecut();
+    placeKnobs();
+    refreshHandleRows();
+  }
+}
+$('cloth-recut').onclick = () => { void recut(); };
+
+// the cut laid flat, for placing the magnets by hand
+const cutView = createCutView($('cut-view'), {
+  change: (sites) => { writeSites(sites); updateRecut(); },
+  automatic: () => { writeSites(null); void recut(); },
+  apply: () => { void recut(); },
+  close: () => {},
+});
+/** What the flat view shows: the cut the garment has, with the magnets as they are set (those moved by hand since wait to be cut in). */
+function cutViewModel(): Parameters<typeof cutView.show>[0] | null {
+  const kit = garmentCut, o = garmentOptions();
+  if (!kit?.section || !garmentSplit || !o.split || o.split === 'none') return null;
+  const byHand = readSites();
+  return {
+    section: kit.section, sites: byHand ? byHand.map(([u, v]) => ({ u, v })) : kit.sites ?? [], diameter: cutDisc, pads: !!o.splitPads,
+    sides: o.split === 'sides' ? ['back', 'front'] : [`the ${character.word}'s right`, `the ${character.word}'s left`],
+    byHand: !!byHand, pending: cutKey(o) !== cutFittedKey, note: cutNote ? `Last cut: ${cutNote}.` : '',
+  };
+}
+/** Brings the flat view up to date, when it is open. */
+function refreshCutView() {
+  if (!cutView.visible) return;
+  const m = cutViewModel();
+  if (!m) { cutView.hide(); return; }
+  cutView.show(m, true);
+}
+$('cloth-split-view').onclick = async () => {
+  if (cutView.visible) { cutView.hide(); return; }
+  const o = garmentOptions();
+  if (!garmentCut || !fittedObject || garmentBusy || !o.split || o.split === 'none') return;
+  // it shows the cut the garment has: when the cut was moved since, or the garment is still whole, it is cut first
+  if (!garmentSplit || placeKey(o) !== cutPlacedKey) await recut();
+  const m = cutViewModel();
+  if (!m) { status('The cut misses the garment: move it onto the garment first.'); return; }
+  cutView.title = o.split === 'sides' ? 'The cut, flat: seen from the right side' : 'The cut, flat: seen from the front';
+  cutView.show(m);
+};
+for (const id of ['cloth-split-magnets', 'cloth-split-magnet-dia', 'cloth-split-magnet-thick', 'cloth-split-pads', 'cloth-split-move', 'cloth-split-turn', 'cloth-split-lean']) $(id).addEventListener('change', refreshCutView);
 
 async function makeGarment(kind: 'shirt' | 'wrap') {
   const o = garmentOptions();
@@ -2610,6 +2913,8 @@ async function makeGarment(kind: 'shirt' | 'wrap') {
   $<HTMLButtonElement>('wrap-garment').disabled = true;
   garmentBusy = true;
   updateApply();
+  updateRecut(o);
+  placeKnobs();
   await new Promise((r) => setTimeout(r, 20));
   try {
     const t0 = performance.now();
@@ -2619,11 +2924,8 @@ async function makeGarment(kind: 'shirt' | 'wrap') {
     const g = fit ? { ...fit, warnings: fit.notes } : kind === 'shirt' ? await contourGarment(gooseManifold, o) : await wrapGarment(accessoryManifold!, gooseManifold, o);
     clearFitted();
     showFitted(g.mesh, g.faceMaterial);
-    garmentParts = g.parts && g.parts.length > 1 ? g.parts.map((p) => fromManifold(p)) : null;
-    garmentSplit = garmentParts?.length === 2 ? g.splitPlane ?? null : null;
     garmentKind = kind;
-    cutFittedKey = cutKey(o);
-    updateCutGuide();
+    takeCut(g.recut, g.parts?.length === 2 ? g.splitPlane : undefined, o, g.warnings);
     handleMarks = fit?.handles ?? null;
     fittedHandleKey = handlesNow;
     fittedHandles = handlesFit;
@@ -2631,14 +2933,17 @@ async function makeGarment(kind: 'shirt' | 'wrap') {
     garmentName = kind === 'shirt' ? `shirt.${o.hem}-${o.neck}` : `${rawName.replace(/\.[^.]+$/, '')}.${natural ? 'fitted' : 'wrapped'}`;
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
     $('cloth-result').textContent = `Done in ${secs} s: ${g.solid.volume().toFixed(0)} mm³, ${(g.mesh.triangles.length / 3).toLocaleString()} faces. ${g.warnings.join('; ')}`;
-    retire(g); // the garment is kept as meshes from here on
+    retire(g); // the garment is kept as meshes from here on, and uncut for cutting it again
     updateExports();
-    status('Garment ready. Export it on the right, or paint it on the Paint tab.');
+    const wanted = !!o.split && o.split !== 'none';
+    status(wanted && !garmentSplit ? 'Garment ready, but NOT split: the cut misses it. Move the cut onto the garment and press Cut again.' : `Garment ready${garmentSplit ? ' in two halves' : ''}. Export it on the right, or paint it on the Paint tab.`);
   } catch (err) {
     status(`Failed: ${(err as Error).message}`);
   } finally {
     garmentBusy = false;
     refreshHandleRows();
+    updateRecut();
+    placeKnobs();
     $<HTMLButtonElement>('make-shirt').disabled = false;
     $<HTMLButtonElement>('wrap-garment').disabled = !accessoryManifold;
   }
@@ -2648,7 +2953,6 @@ let garmentBusy = false;
 let garmentName = 'shirt';
 /** what the garment shown was made as, for saving it */
 let garmentKind: 'shirt' | 'wrap' | null = null;
-let garmentParts: IndexedMesh[] | null = null;
 /** the cut of a split garment: the painted mesh is both halves, and this says which half a face is in */
 let garmentSplit: SplitPlane | null = null;
 $('make-shirt').onclick = () => { makeGarment('shirt'); };
@@ -2769,14 +3073,12 @@ $('export-profile').onclick = () => download(character.files.profile, new TextEn
 function download(name: string, bytes: Uint8Array) {
   saveExport(name, bytes).catch((err) => status(`Could not save ${name}: ${(err as Error).message}`));
 }
-/** Several files, one after the other: on the desktop each has its own Save dialog, and the next opens when the one before is done. */
+/** Several files at once: downloads in the browser; on the desktop one Save dialog for the first, and the others go beside it. */
 function downloadAll(files: [string, Uint8Array][]) {
-  void (async () => {
-    for (const [i, [name, bytes]] of files.entries()) {
-      if (i) await new Promise((r) => setTimeout(r, 300));
-      await saveExport(name, bytes).catch((err) => status(`Could not save ${name}: ${(err as Error).message}`));
-    }
-  })();
+  saveExports(files).then((saved) => {
+    if (!saved) return; // cancelled
+    if (files.length > 1) status(`Saved ${saved.length} files: ${saved.join(', ')}.`);
+  }).catch((err) => status(`Could not save ${files.map((f) => f[0]).join(', ')}: ${(err as Error).message}`));
 }
 
 
@@ -3031,7 +3333,7 @@ function restorePaint(bytes: Uint8Array): string {
 
 /** The view as it is, cropped square, without the magnet markers, rings or grid. */
 async function captureThumbnail(size = 512): Promise<Uint8Array> {
-  const hide = [markers, guides, cutGuide, grid, gizmo.getHelper(), pickMarker].filter((o): o is THREE.Object3D => !!o);
+  const hide = [markers, guides, cutGuide, seamGroup, grid, gizmo.getHelper(), pickMarker].filter((o): o is THREE.Object3D => !!o);
   const was = hide.map((o) => o.visible);
   for (const o of hide) o.visible = false;
   // the part fills the middle with a little of the goose round it, seen from where the view looks now
@@ -3258,6 +3560,17 @@ if (isDesktop()) document.documentElement.classList.add('desktop');
   get moveMode() { return moveMode; },
   /** whether the sheet that shows a split garment's cut is in the view */
   get cutShown() { return cutGuide.visible; },
+  /** the cut of the garment shown: whether it is in two halves, its magnets, how much wall a magnet has room in, and what the flat view shows */
+  get cut() {
+    const k = garmentCut;
+    return { split: !!garmentSplit, sites: k?.sites ?? null, byHand: readSites(), wall: k?.section?.outline.length ?? 0, room: k?.section?.room.length ?? 0, note: cutNote, seam: seamGroup.visible, flat: cutView.visible, flatSites: cutView.sites };
+  },
+  /** where a point of the flat view's cut is on the screen */
+  cutOnScreen(u: number, v: number) { return cutView.screenOf(u, v); },
+  /** the place of a knob of the cut on the screen */
+  knobOnScreen(k: string) { const b = knobs.find((x) => x.dataset.k === k); if (!b || b.classList.contains('off') || knobBox.classList.contains('hidden')) return null; const r = b.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; },
+  /** how often the loaded model's standing place has been measured (it must not be while the cut is only moved) */
+  get frameCount() { return frameCount; },
   /** the fitted (or prefitted, placed) part's box in the world, and the character's */
   get fittedBox() { if (!paint) return null; const b = new THREE.Box3().setFromObject(fittedObject!); return { min: b.min.toArray(), max: b.max.toArray() }; },
   get characterBox() { return characterBox?.box ?? null; },

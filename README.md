@@ -113,9 +113,15 @@ the four sides) and lined up before fitting. Any garment can be split into
 two halves with small disc-magnet pockets along the seams, and a form-fit
 option (shirts, the wrap and the natural fit alike) lets the halves hug
 the chest and the tail. The cut can be moved, turned and leaned for a
-garment that does not sit straight up and down; it shows in the view as a
-sheet while it is placed. The halves are two objects in the 3MF and one
-STL file each. The
+garment that does not sit straight up and down: it shows in the view as a
+sheet with three knobs to drag, and nothing is cut while it is placed.
+*Cut again* cuts the garment shown where the sheet is, without fitting it
+again. The garment is always cut in two; a magnet only goes where the wall
+can hold it (the disc with 0.6 mm round it and behind it), so the count is
+an upper limit, and a pad outside the wall can be asked for where it is
+thin. *Show the cut flat* lays the cut out with the room for magnets in
+green, to add, move and remove them by hand. The halves are two objects in
+the 3MF, set a little apart, and one STL file each. The
 Magnet hole tab cuts a new hole where you click, open or embedded with the
 pause height reported, and exports the holed goose. The Paint tab (after
 a fit or a garment; with an accessory loaded but not fitted, opening it
@@ -172,7 +178,7 @@ in the Prepare image dialog, puck a sword under and behind, fit a bow on
 the neck band, cut a hole; screenshots in `smoke-out/`); it needs
 Playwright with Chromium available. `npm run smoke:natural` does the same
 for the natural clothing fit (the load as a garment, back open, back covered, grab handles,
-split, form fit, the neck gap and the room behind the neck, a set size, the wrap, saved and opened again, and a build from
+split, the cut placed and cut again, magnets by hand, form fit, the neck gap and the room behind the neck, a set size, the wrap, saved and opened again, and a build from
 before it).
 
 On the Accessory tab, a hollow model (a hat open underneath) can be filled
@@ -316,6 +322,9 @@ node src/cli.ts natural --garment hoodie.3mf --handles "165,82,12,24,0,0" --out 
 node src/cli.ts natural --garment turtleneck.3mf --max-push 999 --collar back --collar-gap 4 --neck-height 30
 # form fit in two halves
 node src/cli.ts natural --garment turtleneck.3mf --max-push 999 --form-fit --split sides
+# the cut moved 6 mm, magnets on pads where the wall is thin, or placed by hand on the cut (u,v in mm from its middle)
+node src/cli.ts natural --garment turtleneck.3mf --max-push 999 --split front-back --split-move 6 --split-pads
+node src/cli.ts natural --garment turtleneck.3mf --max-push 999 --split front-back --split-sites "-31,10;31,10"
 # front and back halves, the cut 6 mm further back, turned 10 degrees and its top leaned 12 degrees back
 node src/cli.ts natural --garment turtleneck.3mf --split front-back --split-move 6 --split-turn 10 --split-lean 12
 # the older wrap: stretch the garment over the body from hem to neck and hollow it

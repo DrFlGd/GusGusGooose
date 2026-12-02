@@ -7,8 +7,8 @@
 //   node src/cli.ts shirt [--hem 46] [--neck 108] [--thickness 1.6] [--clearance 0.4] [--collar tilt|drop] [--collar-gap 1]
 //                         [--neckline v|scoop|crew --neckline-depth 14 --neckline-width 45] [--collar-height 0] [--fabric plain|ribbed|puffer --fabric-depth 0.4 --fabric-pitch 48]
 //                         [--buttons 0 --button-dia 3 --placket] [--hem-band 0] [--stripes 0] [--out shirt.stl]
-//   node src/cli.ts natural --garment hoodie.3mf [--size 0.9] [--bottom 40 --top 124] [--turn 0] [--back 0 --left 0] [--max-push 4] [--min-wall 1.2] [--clearance 0.4] [--plain from,to,factor] [--band 10,60] [--crop left,right,front,back] [--shift 2,-1] [--smooth-model 3] [--collar tilt|drop|back] [--collar-gap 3] [--neck-spread 4,20] [--neck-height 20] [--form-fit] [--split sides|front-back] [--split-move 6 --split-turn 10 --split-lean 12] [--handles "angle,height,size,up,around,keep;…"] [--blur 5] [--out hoodie.natural.stl]
-//   node src/cli.ts wrap --garment sweater.3mf [--mode auto|shell|solid] [--keep-top 30] [--floor auto|0] [--turn 15] [--shift 2,-1] [--band 10,60] [--crop left,right,front,back] [--liner 1.2] [--smooth-model 3] [--no-repair --voxel 0.6] [--neck-spread 4 --neck-spread-height 15] [--axis-to-neck 1] [--split sides|front-back --form-fit --split-magnets 3 --split-magnet-dia 3 --split-magnet-thick 1 --split-move 0 --split-turn 0 --split-lean 0] [--hem 46 --neck 108 ...] [--out sweater.fitted.stl]
+//   node src/cli.ts natural --garment hoodie.3mf [--size 0.9] [--bottom 40 --top 124] [--turn 0] [--back 0 --left 0] [--max-push 4] [--min-wall 1.2] [--clearance 0.4] [--plain from,to,factor] [--band 10,60] [--crop left,right,front,back] [--shift 2,-1] [--smooth-model 3] [--collar tilt|drop|back] [--collar-gap 3] [--neck-spread 4,20] [--neck-height 20] [--form-fit] [--split sides|front-back] [--split-move 6 --split-turn 10 --split-lean 12 --split-pads --split-sites "u,v;u,v"] [--handles "angle,height,size,up,around,keep;…"] [--blur 5] [--out hoodie.natural.stl]
+//   node src/cli.ts wrap --garment sweater.3mf [--mode auto|shell|solid] [--keep-top 30] [--floor auto|0] [--turn 15] [--shift 2,-1] [--band 10,60] [--crop left,right,front,back] [--liner 1.2] [--smooth-model 3] [--no-repair --voxel 0.6] [--neck-spread 4 --neck-spread-height 15] [--axis-to-neck 1] [--split sides|front-back --form-fit --split-magnets 3 --split-magnet-dia 3 --split-magnet-thick 1 --split-move 0 --split-turn 0 --split-lean 0 --split-pads --split-sites "u,v;u,v"] [--hem 46 --neck 108 ...] [--out sweater.fitted.stl]
 //
 // `detect` finds the magnet voids in the goose and writes the fit profile.
 // `fit` uses that profile to carve and pocket an accessory.
@@ -138,6 +138,7 @@ function garmentArgs(): Partial<GarmentOptions> {
     formFit: flag('form-fit'), split: arg('split') as GarmentOptions['split'], splitMagnets: num('split-magnets'),
     splitMagnetDiameter: num('split-magnet-dia'), splitMagnetThickness: num('split-magnet-thick'),
     splitMove: num('split-move'), splitTurn: num('split-turn'), splitLean: num('split-lean'),
+    splitPads: process.argv.includes('--split-pads'), splitSites: arg('split-sites')?.split(';').map((p) => p.split(',').map(Number) as [number, number]),
   };
   for (const k of Object.keys(o) as (keyof GarmentOptions)[]) if (o[k] === undefined) delete o[k];
   return o;
@@ -210,6 +211,7 @@ async function natural() {
     collarGap: num('collar-gap'), neckSpread: arg('neck-spread') ? Number(arg('neck-spread')!.split(',')[0]) : undefined, neckSpreadHeight: arg('neck-spread')?.split(',')[1] ? Number(arg('neck-spread')!.split(',')[1]) : num('neck-height'), formFit: process.argv.includes('--form-fit'),
     splitMagnets: num('split-magnets'), splitMagnetDiameter: num('split-magnet-dia'), splitMagnetThickness: num('split-magnet-thick'),
     splitMove: num('split-move'), splitTurn: num('split-turn'), splitLean: num('split-lean'),
+    splitPads: process.argv.includes('--split-pads'), splitSites: arg('split-sites')?.split(';').map((p) => p.split(',').map(Number) as [number, number]),
     // --handles angle,height,size,up,around,keep;… (angle in degrees from the front, 180 = the back; keep is 1 or 0)
     handles: arg('handles')?.split(';').map((h) => h.split(',').map(Number)).map(([angle, z, size, up, around, keep]) => ({ angle, z, size, up: up || 0, around: around || 0, keep: !!keep })),
   });
@@ -218,6 +220,7 @@ async function natural() {
   writeParts(out, r.parts);
   console.log(`fitted ${garmentPath} to the goose keeping its shape: ${r.solid.volume().toFixed(0)} mm³ in ${((performance.now() - t0) / 1000).toFixed(1)} s`);
   for (const n of r.notes) console.log(`  ${n}`);
+  if (r.recut.sites?.length) console.log(`  magnets on the cut at ${r.recut.sites.map((m) => `${m.u.toFixed(1)},${m.v.toFixed(1)}${m.pad ? ' (pad)' : ''}`).join(' ; ')}`);
   if (r.handles) console.log(`  handles at ${r.handles.map((h) => (h ? h.map((v) => v.toFixed(1)).join(',') : 'off the model')).join(' ; ')}`);
   console.log(`written to ${out}`);
 }

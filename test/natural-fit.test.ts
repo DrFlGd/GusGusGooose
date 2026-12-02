@@ -259,3 +259,30 @@ test('a closed bottom is cut off whole, whatever its thickness, so form fit leav
   assert.ok(r.notes.some((n) => /removed a 1\.[23] mm closed bottom/.test(n)), r.notes.join('; '));
   assert.ok(fill(r.solid) < 0.4, `the fitted bottom is ${(100 * fill(r.solid)).toFixed(0)}% closed`);
 });
+
+test('a closed bottom whose top is not flat leaves no film across the bottom', async () => {
+  const { Manifold } = await manifold();
+  const goose = await bird();
+  // a thick-walled pot with a round bore whose bottom is a shallow cone: the floor is 2 mm at its middle and 2.8 mm at
+  // the bore's wall, so cutting it off where it stops being whole leaves a ring of it inside the hem
+  const bore = Manifold.union([Manifold.cylinder(60, 20, 20, 96, false).translate(0, 0, 2.8), Manifold.cylinder(0.8, 0.5, 20, 96, false).translate(0, 0, 2)]);
+  const pot = Manifold.cylinder(34, 30, 30, 96, false).subtract(bore);
+  // how far in from the bore's wall the material reaches at a height above the fitted bottom
+  const ledge = (solid: typeof pot, h: number) => {
+    const b = solid.boundingBox(), holes = (solid.slice(b.min[2] + h).toPolygons() as [number, number][][]).map((l) => { let a = 0; for (let i = 0; i < l.length; i++) { const [x, y] = l[i], [x2, y2] = l[(i + 1) % l.length]; a += x * y2 - x2 * y; } return a / 2; }).filter((a) => a < 0);
+    return holes.length ? 20 - Math.sqrt(Math.max(...holes.map((a) => -a)) / Math.PI) : 20;
+  };
+  for (const formFit of [true, false]) {
+    // round the neck, where the bird is far smaller than the bore: nothing but the floor's ring is in the body's way
+    const r = await naturalFit(pot, goose, { size: 1, bottom: 75, formFit, split: 'sides', splitMagnets: 0 });
+    assert.ok(r.notes.some((n) => /removed a 2\.\d mm closed bottom/.test(n)), r.notes.join('; '));
+    assert.ok(r.notes.some((n) => /carved away what was left of the model's inner floor/.test(n)), r.notes.join('; '));
+    for (const h of [0.1, 0.3, 0.6]) assert.ok(ledge(r.recut.whole, h) < 1.6, `${formFit ? 'form fit' : 'plain'}: ${ledge(r.recut.whole, h).toFixed(1)} mm of floor is left ${h} mm up`);
+    // the wall itself is not carved: it is as thick as it was, a little above the bottom
+    const wallOnly = Math.PI * (30 * 30 - 20 * 20) * (34 - 2.1); // from where the bottom was cut off
+    assert.ok(r.recut.whole.volume() > 0.97 * wallOnly && r.recut.whole.volume() < wallOnly + 60, `${r.recut.whole.volume()} mm³ against a wall of ${wallOnly}`);
+  }
+  // a plain tube has no floor: nothing of it is carved for one
+  const plain = await naturalFit(await tube(), goose, { size: 1, bottom: 30, formFit: true, split: 'sides' });
+  assert.ok(!plain.notes.some((n) => /inner floor/.test(n)), plain.notes.join('; '));
+});

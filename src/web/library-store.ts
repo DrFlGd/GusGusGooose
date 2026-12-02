@@ -272,6 +272,44 @@ export async function saveExport(name: string, bytes: Uint8Array): Promise<boole
   return true;
 }
 
+/**
+ * Saves several exports that belong together (the two halves of a split garment). In the browser each is a download,
+ * all started at once. On the desktop there is one Save dialog, for the first: the others are written beside it, under
+ * the names they would have had, or the same change of name when the first was given another. Gives the names saved,
+ * or null when the dialog was cancelled.
+ */
+export async function saveExports(files: [string, Uint8Array][]): Promise<string[] | null> {
+  if (!files.length) return [];
+  if (!isDesktop()) {
+    for (const [name, bytes] of files) await saveExport(name, bytes); // no wait between them: nothing above awaits anything
+    return files.map((f) => f[0]);
+  }
+  const { invoke } = await import('@tauri-apps/api/core');
+  const ascii = (name: string) => name.replace(/[^\x20-\x7e]+/g, '_');
+  const [first, ...rest] = files;
+  const path = await invoke<string | null>('export_file', first[1], { headers: { 'x-name': ascii(first[0]) } });
+  if (path === null) return null;
+  const picked = path.split(/[\\/]/).pop() ?? first[0];
+  const names = siblingNames(first[0], picked, rest.map((f) => f[0]));
+  const saved = [path];
+  for (const [i, [, bytes]] of rest.entries()) saved.push(await invoke<string>('export_beside', bytes, { headers: { 'x-name': ascii(names[i]) } }));
+  return saved;
+}
+/**
+ * The names of the files that go beside a first one saved as `picked` when `offered` was offered: unchanged when the
+ * name was kept; else the same change, made to the part of the name they share with the first (shirt.a.stl saved as
+ * red.a.stl puts shirt.b.stl at red.b.stl; saved as red.stl, at red.b.stl too).
+ */
+export function siblingNames(offered: string, picked: string, others: string[]): string[] {
+  if (picked === offered || !others.length) return others;
+  let n = 0;
+  while (n < offered.length && others.every((o) => o[n] === offered[n])) n++;
+  const tail = offered.slice(n); // what tells the first apart: "a.stl"
+  const ext = offered.includes('.') ? offered.slice(offered.lastIndexOf('.')) : '';
+  const stem = picked.endsWith(tail) ? picked.slice(0, picked.length - tail.length) : `${ext && picked.toLowerCase().endsWith(ext.toLowerCase()) ? picked.slice(0, picked.length - ext.length) : picked}.`;
+  return others.map((o) => stem + o.slice(n));
+}
+
 // ---------- desktop only: where the library is, and moving it ----------
 export interface LibraryInfo { path: string; defaultPath: string; portable: boolean; custom: boolean; builds: number }
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {

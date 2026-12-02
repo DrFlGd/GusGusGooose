@@ -382,13 +382,19 @@
               </select>
             </div>
             <label class="check"><input type="checkbox" id="cloth-form-fit" /> Form fit: hug the chest and under the tail (the halves clip on, so undercuts are fine)</label>
-            <div class="field"><span>Magnets per seam</span><span class="val"><input type="number" id="cloth-split-magnets" step="1" min="0" value="3" /></span></div>
+            <div class="field"><span>Magnets per seam, up to</span><span class="val"><input type="number" id="cloth-split-magnets" step="1" min="0" value="3" /></span></div>
             <div class="field"><span>Discs</span><span class="val"><input type="number" id="cloth-split-magnet-dia" min="1" step="0.5" value="3" /><span class="unit">×</span><input type="number" id="cloth-split-magnet-thick" min="0.5" step="0.5" value="1" /><span class="unit">mm</span></span></div>
-            <p class="muted small">Pockets face each other across the seam, with 0.3 mm of play on the diameter. Where the wall is too thin for the magnet, a small round pad is added on the outside. Export gives the halves as two objects in the 3MF, or one STL per half.</p>
+            <label class="check"><input type="checkbox" id="cloth-split-pads" /> Add a round pad outside the wall where it is too thin for a magnet</label>
+            <p class="muted small">The garment is always cut in two, with or without magnets. A magnet only goes where the wall can hold it: the disc with 0.6 mm of wall round it and behind it, in both halves. A thin garment may get fewer than you ask for, or none, and the result says so. Pockets face each other across the cut, with 0.3 mm of play on the diameter.</p>
+            <div class="field"><span>Magnets by hand</span><span class="val"><button type="button" id="cloth-split-view" disabled title="Make or fit the garment first">Show the cut flat</button></span></div>
+            <input type="hidden" id="cloth-split-sites" value="" />
             <div class="field"><span>Move the cut</span><span class="val"><input type="number" id="cloth-split-move" step="1" min="-60" max="60" value="0" /><span class="unit">mm</span></span></div>
             <div class="field"><span>Turn it</span><span class="val"><input type="number" id="cloth-split-turn" step="1" min="-90" max="90" value="0" /><span class="unit">°</span></span></div>
             <div class="field"><span>Lean it</span><span class="val"><input type="number" id="cloth-split-lean" step="1" min="-45" max="45" value="0" /><span class="unit">°</span></span></div>
-            <p class="muted small" id="cloth-split-note">The cut shows in the view as a sheet until the garment is made with it. Left at 0 it goes straight up and down through the garment's middle. Move slides it toward the back (front and back halves) or toward the <span class="cw">goose</span>'s left (left and right halves); a minus goes the other way. Turn swings it about the upright, counter-clockwise seen from above. Lean tips its top the way Move goes, for a garment that does not sit straight up and down. The magnets follow the cut.</p>
+            <label class="check"><input type="checkbox" id="cloth-split-show" checked /> Show the cut in the view</label>
+            <label class="check"><input type="checkbox" id="cloth-split-apart" /> Show the two halves pulled apart</label>
+            <div class="actions"><button type="button" id="cloth-recut" disabled title="Make or fit the garment first">Cut again</button></div>
+            <p class="muted small" id="cloth-split-note">The cut shows in the view as a sheet with three knobs: drag the middle one to slide the cut, the top one to lean it and the side one to turn it, or type the numbers. Nothing is cut while you place it. Make or fit the garment to cut it, or, once the garment is there, press Cut again: that cuts the garment shown in a moment, without fitting it again. On the garment a blue line marks where it is cut and rings mark the magnets. Left at 0 the cut goes straight up and down through the garment's middle. Move slides it toward the back (front and back halves) or toward the <span class="cw">goose</span>'s left (left and right halves); a minus goes the other way. Turn swings it about the upright, counter-clockwise seen from above. Lean tips its top the way Move goes.</p>
           </details>
           <details id="wrap-details" open>
             <summary>Fitting a loaded model</summary>
@@ -645,6 +651,12 @@
           <button id="focus" class="icon" title="Hide the character and frame the part" aria-pressed="false">Hide goose</button>
         </div>
       </div>
+      <div id="cut-knobs" class="hidden">
+        <button type="button" class="cut-knob" data-k="move" title="Drag to slide the cut" aria-label="Slide the cut">↔</button>
+        <button type="button" class="cut-knob" data-k="lean" title="Drag to lean the cut" aria-label="Lean the cut">⤡</button>
+        <button type="button" class="cut-knob" data-k="turn" title="Drag to turn the cut" aria-label="Turn the cut">↻</button>
+      </div>
+      <div id="cut-view" class="cut-view hidden" role="dialog" aria-label="The cut, flat"></div>
       <p id="status" class="status">Loading…</p>
     </section>
     <aside class="side right" aria-label="Export">

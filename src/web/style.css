@@ -320,3 +320,24 @@ button.danger:hover:not(:disabled) { border-color: var(--err); }
 .handle-tip { position: fixed; z-index: 60; pointer-events: none; padding: 3px 8px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--panel); color: var(--text); font-size: 12px; white-space: nowrap; box-shadow: var(--shadow); }
 .handle-tip.hidden { display: none; }
 #nat-apply { margin-left: 6px; }
+
+/* the cut of a split garment: knobs on its sheet in the view, and the cut laid flat for placing the magnets */
+#cut-knobs { position: absolute; inset: 0; z-index: 3; pointer-events: none; }
+#cut-knobs.hidden { display: none; }
+.cut-knob { position: absolute; left: 0; top: 0; width: 26px; height: 26px; margin: -13px 0 0 -13px; padding: 0; border-radius: 50%; border: 2px solid #b97a00; background: #f2b84b; color: #2a1c00; font-size: 14px; line-height: 20px; text-align: center; cursor: grab; pointer-events: auto; touch-action: none; box-shadow: var(--shadow); }
+.cut-knob:hover, .cut-knob.dragging { background: #ffd27a; }
+.cut-knob.dragging { cursor: grabbing; }
+.cut-knob.off { display: none; }
+.cut-view { position: absolute; z-index: 4; right: 10px; top: 52px; bottom: 44px; width: min(460px, 60%); display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--panel); color: var(--text); box-shadow: var(--shadow); }
+.cut-view.hidden { display: none; }
+.cut-view header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.cut-view header strong { font-size: 13px; }
+.cut-view svg { flex: 1; min-height: 0; width: 100%; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); cursor: crosshair; touch-action: none; }
+.cut-view .wall { fill: var(--line-strong); fill-rule: evenodd; stroke: var(--text); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.cut-view .room { fill: #2e9b4f; fill-opacity: 0.75; fill-rule: evenodd; }
+.cut-view .mid { stroke: var(--line-strong); stroke-width: 1; stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; }
+.cut-view .magnet { fill: #f2b84b; stroke: #2a1c00; stroke-width: 1.5; vector-effect: non-scaling-stroke; cursor: grab; }
+.cut-view .magnet.pad { fill: #f6dfae; stroke-dasharray: 3 2; }
+.cut-view .side-name { fill: var(--muted, #777); }
+.cut-view .actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.cut-view p { margin: 0; }
