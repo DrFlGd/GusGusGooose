@@ -226,10 +226,29 @@ do:
   short. It is off by default: on plain stretched fabric it shows as a
   slight island, so it is for features (a hood's lip, a pocket, a badge).
 
-In the app a handle is made with *Grab a part* and a click, its dot is
-dragged over the garment to set the pull, and the fit runs again on
-release. Handles are saved with the build. Not done: the fabric does not
-move live under the pointer, and handles belong to the natural fit only.
+In the app a handle is made with *Grab a part* and a click, and its dot is
+dragged over the garment to set the pull. Handles are saved with the build.
+Not done: the fabric does not move live under the pointer, and handles
+belong to the natural fit only.
+
+Apply, and handles that hold (Jerred, 2026-12-01: "the lag between moving
+and seeing the outcome is too long ... select an area, move the point and
+show the distance it moves and then click apply", and "when the second is
+moved it moves the position of the first"). Nothing is fitted while handles
+are set: a ring stays on the part held, the dot goes where the part is to
+go with a line between them, the distance shows beside the cursor and on the
+handle's row, and *Apply* runs the one fit. Pulls are no longer simply
+added. A pull's ring reaches well past its patch (2.2 times the slide), so a
+second pull dragged the first handle's fabric along; now every pull gives
+way round the other handles, down to nothing on their patches, so each
+handle's patch goes exactly where that handle says and the fabric between
+two handles takes the difference (`pullOf`; a note warns when two handles
+are slid closer than the fabric between them can gather). A handle that is
+not slid therefore holds its part while the others pull, and a handle put
+on fabric the others have already slid starts with that slide, so it holds
+the fabric where it is now. (Weighing the plain pulls so they add up right
+at each handle was tried first: the rings grow with the weights and it does
+not settle.)
 
 The model's colours ride through as they do in the wrap, the halves split
 the same way, and the ghost shows the placement before fitting. A build
@@ -260,6 +279,36 @@ them look broken:
 - *Form fit* follows the body as it is at each height instead of the
   swept-down seat, so the wall is eased only where the body is at that
   height and tucks in under the tail; with the split it comes in halves.
+
+**The split: halves in the 3MF, the bridge, and placing the cut (Jerred,
+2026-12-01).**
+
+- "It does embed magnets but it still remains a single piece." The cut and
+  the two STL files were right, but the garment shown, painted and written
+  to the 3MF was the uncut solid with the pockets shut inside it. The
+  garment's mesh is now the two halves side by side (`meshOfHalves`; the
+  engine cannot hold that as one solid, it joins halves that touch), the cut
+  plane travels with it (`splitPlane`), and the 3MF export divides the
+  painted mesh at the cut into two objects (`halvesOfMesh`: whole bodies by
+  the side they lie on, so paint and faces stay together). If a slicer asks
+  whether to load the file as one object with several parts, the answer is
+  no.
+- "Sometimes when form fitting there is a bridge across the bottom." A
+  model with a closed bottom has it cut off, but the cut was made a fixed
+  step past the last section found filled, which left a film of the floor
+  for a floor of 0.8 or 1.2 mm, or any floor once the model was scaled. The
+  drop-on fit carves everything under the body, so the film never showed;
+  form fit carves only the body's own outline at each height and left the
+  rest of it as a flat bridge under the body. The floor's top is now found
+  to a hundredth of a millimetre (`floorHeight`) and the whole floor goes.
+- "I should also be able to choose the placement of the split in case it
+  doesn't fit straight up and down ... both position and angle." The cut
+  (`splitCut`) can be moved across itself, turned about the upright and
+  leaned, about the garment's axis at mid height: *Move the cut*, *Turn it*
+  and *Lean it* under *Split in two with magnets*, for shirts, the wrap and
+  the natural fit alike. The magnets are placed where the wall crosses the
+  cut as placed. The cut shows in the view as a sheet until the garment is
+  made with it, and again whenever one of the three is changed.
   The axis runs through the neck, which low down is outside the body's
   section, so directions that meet no body stay empty (`bodyEnvelope`).
 

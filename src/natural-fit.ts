@@ -25,7 +25,7 @@ import type { Manifold as ManifoldT } from 'manifold-3d';
 import { contours } from 'd3-contour';
 import type { IndexedMesh } from './stl.ts';
 import { fromManifold, fromManifoldTagged, manifold, scoped, scopedNow, toManifold, toManifoldTagged } from './fit.ts';
-import { bodyProfile, sweepDown, envelopeProfile, smoothProfile, maxProfile, offsetProfile, clipProfile, loftSolid, trimGarment, cavityProfile, radialExtents, smoothMesh, splitGarment, DEFAULT_GARMENT, type BodyProfile, type GarmentOptions, type WrapOptions } from './clothing.ts';
+import { bodyProfile, sweepDown, envelopeProfile, smoothProfile, maxProfile, offsetProfile, clipProfile, loftSolid, trimGarment, cavityProfile, radialExtents, smoothMesh, splitGarment, meshOfHalves, DEFAULT_GARMENT, type SplitPlane, type BodyProfile, type GarmentOptions, type WrapOptions } from './clothing.ts';
 
 export interface NaturalOptions {
   /** uniform scale of the model; default: so that it reaches from `bottom` to `top` */
@@ -81,6 +81,10 @@ export interface NaturalOptions {
   splitMagnets?: number;
   splitMagnetDiameter?: number;
   splitMagnetThickness?: number;
+  /** where the cut goes: moved across itself (mm), turned about the upright and leaned (degrees); see `splitCut` */
+  splitMove?: number;
+  splitTurn?: number;
+  splitLean?: number;
   /** the model's material runs (from loadModel), carried through into result.faceMaterial */
   tags?: { firstID: number; count: number; fallback?: number };
   /** patches of the fabric grabbed by hand: slid along the body, or kept in their own shape while the fabric round them takes the stretch */
@@ -116,8 +120,10 @@ export interface NaturalResult {
   /** the largest push the goose asked for, mm, and the wall opened where it comes through, mm² */
   mostNeeded: number;
   opened: number;
-  /** the halves when the garment is split; `solid` and `mesh` are both together */
+  /** the halves when the garment is split; `solid` is the garment uncut, `mesh` the two halves as bodies of their own */
   parts?: ManifoldT[];
+  /** the cut between the halves (see `halvesOfMesh` in clothing.ts) */
+  splitPlane?: SplitPlane;
   /** where each handle ended up on the fitted garment's outside (null: it was off the model) */
   handles?: ([number, number, number] | null)[];
   /** with the 'back' collar: how far forward the garment is held while it goes over the head (mm), the height above its seat at which it slides back (mm), and the way the goose faces (radians) */
@@ -203,8 +209,8 @@ function placement(garment: ManifoldT, goose: ManifoldT, opts: NaturalOptions, n
   return { garment: t.garment, bb, gcx, gcy, gz0, gh, s, zBot, zTop, Zof, front, px, py, turn, squeeze: acc[nz] / gh };
 }
 
-/** A handle as the fit uses it: absolute angle, the fabric's radius there, and the width of the ring that fades its pull out. */
-interface Grip { th: number; z: number; R: number; up: number; around: number; keep: boolean; rh: number; F: number; index: number }
+/** A handle as the fit uses it: absolute angle, and the fabric's radius there. */
+interface Grip { th: number; z: number; R: number; up: number; around: number; keep: boolean; rh: number; index: number }
 type Place = ReturnType<typeof placement>;
 const wrapAngle = (a: number) => a - Math.PI * 2 * Math.round(a / (Math.PI * 2));
 /** 1 inside the patch, easing to 0 across the ring outside it. */
@@ -234,32 +240,53 @@ function gripsOf(place: Place, handles: NaturalHandle[] | undefined, notes: stri
     let rh = 0;
     for (let d = 0; d <= 5 && !rh; d++) rh = Math.max(rout[(i0 + d + N) % N], rout[(i0 - d + N) % N]) * place.s;
     if (!rh) { notes.push(`handle ${index + 1} is off the model and was left out`); return; }
-    const up = h.up ?? 0, around = h.around ?? 0;
-    // the ring is wide enough that the fabric in it is stretched or gathered, never folded over itself
-    out.push({ th, z, R: h.size, up, around, keep: !!h.keep, rh, F: Math.max(6, 0.6 * h.size, 2.2 * Math.hypot(up, around)), index });
+    out.push({ th, z, R: h.size, up: h.up ?? 0, around: h.around ?? 0, keep: !!h.keep, rh, index });
   });
   return out;
 }
 /**
  * Where the handles' pulls take a point of the placed model: (angle, height) to (angle, height). A pull toward the
  * model's top or bottom edge fades out before it, so both edges stay where they are.
+ *
+ * Each handle's own patch goes exactly where that handle says, whatever the others do. A pull's ring reaches well
+ * past its patch, so the pulls are not simply added (a second pull would drag the first handle's part along): every
+ * pull gives way round the other handles, down to nothing on their patches, and the fabric between two handles takes
+ * the difference. A handle that is not slid holds its part where it is while the others pull.
  */
-function pullOf(place: Place, grips: Grip[]): ((th: number, z: number) => [number, number]) | null {
-  const moving = grips.filter((g) => g.up !== 0 || g.around !== 0);
-  if (!moving.length) return null;
+function pullOf(place: Place, grips: Grip[], notes?: string[]): ((th: number, z: number) => [number, number]) | null {
+  if (!grips.some((g) => g.up !== 0 || g.around !== 0)) return null;
   const { zBot, zTop } = place;
+  const unit = (v: number) => Math.min(1, Math.max(0, v));
+  const smin = (a: number, b: number) => (a + b - Math.hypot(a - b, 0.1)) / 2, whole = smin(1, 1);
+  const reach = (g: Grip, th: number, z: number) => Math.hypot(z - g.z, g.rh * wrapAngle(th - g.th));
+  // the ring is wide enough that the fabric in it is stretched or gathered, never folded over itself
+  const ringFor = (g: Grip, slide: number) => Math.max(6, 0.6 * g.R, 2.2 * slide);
+  const pulls = grips.map((g) => ({ g, F: ringFor(g, Math.hypot(g.up, g.around)), turn: g.around / g.rh, yields: [] as { to: Grip; over: number }[] }));
+  for (const p of pulls) {
+    if (p.g.up === 0 && p.g.around === 0) continue;
+    for (const o of grips) {
+      if (o === p.g) continue;
+      // it gives way over the fabric between the two patches, or over as much as the difference of their slides needs
+      const between = reach(p.g, o.th, o.z) - p.g.R - o.R, apart = Math.hypot(p.g.up - o.up, p.g.around - o.around);
+      if (between >= p.F + ringFor(o, apart)) continue; // out of each other's way
+      p.yields.push({ to: o, over: Math.max(1, Math.min(between, ringFor(o, apart))) });
+      if (notes && o.index > p.g.index && 1.5 * apart > Math.max(1, between)) notes.push(`handles ${p.g.index + 1} and ${o.index + 1} are slid ${apart.toFixed(0)} mm apart from each other with ${Math.max(0, between).toFixed(0)} mm of fabric between them: it may fold there`);
+    }
+  }
+  const moving = pulls.filter((p) => p.g.up !== 0 || p.g.around !== 0);
   return (th, z) => {
     let dth = 0, dz = 0;
-    for (const g of moving) {
-      const w = gripWeight(Math.hypot(z - g.z, g.rh * wrapAngle(th - g.th)), g.R, g.F);
+    for (const p of moving) {
+      const g = p.g;
+      let w = gripWeight(reach(g, th, z), g.R, p.F);
+      for (const y of p.yields) { if (w <= 0) break; w *= 1 - gripWeight(reach(y.to, th, z), y.to.R, y.over); }
       if (w <= 0) continue;
       // toward the edge ahead of it the pull dies away over a little more than its own length, so the fabric there gathers
       // and never folds (a smooth minimum with the patch's own weight: no steeper than either); the edge behind it stays too
       const ahead = g.up > 0 ? zTop - z : z - zBot, behind = g.up > 0 ? z - zBot : zTop - z;
-      const smin = (a: number, b: number) => (a + b - Math.hypot(a - b, 0.1)) / 2;
-      const lift = g.up === 0 ? 0 : (Math.max(0, smin(w, Math.min(1, Math.max(0, ahead / (1.6 * Math.abs(g.up)))))) / smin(1, 1)) * Math.min(1, Math.max(0, behind / 10));
+      const lift = g.up === 0 ? 0 : (Math.max(0, smin(w, unit(ahead / (1.6 * Math.abs(g.up))))) / whole) * unit(behind / 10);
       dz += g.up * lift;
-      dth += (g.around / g.rh) * w;
+      dth += p.turn * w;
     }
     return [th + dth, z + dz];
   };
@@ -291,7 +318,7 @@ function rotationBetween(a: number[], b: number[]): number[] {
  * `fitted` says the point was picked on the fitted garment, where the handles' own pulls have already moved the
  * fabric: they are undone, so the handle lands on the fabric that is under the cursor now.
  */
-function naturalGrabWork(garment: ManifoldT, goose: ManifoldT, opts: NaturalOptions, point: [number, number, number], fitted = false): { angle: number; z: number; radius: number | null } {
+function naturalGrabWork(garment: ManifoldT, goose: ManifoldT, opts: NaturalOptions, point: [number, number, number], fitted = false): { angle: number; z: number; radius: number | null; up: number; around: number } {
   const place = placement(garment, goose, opts, []);
   const target: [number, number] = [Math.atan2(point[1] - place.py, point[0] - place.px), Math.min(place.zTop, Math.max(place.zBot, point[2]))];
   let at: [number, number] = [target[0], target[1]];
@@ -301,7 +328,10 @@ function naturalGrabWork(garment: ManifoldT, goose: ManifoldT, opts: NaturalOpti
   const here = { angle: Math.round(deg * 10) / 10, z: Math.round(at[1] * 10) / 10 };
   // the radius of the model's outside there, before fitting: what a millimetre round the body is measured on (null: off the model)
   const grip = gripsOf(place, [{ ...here, size: 1 }], [])[0];
-  return { ...here, radius: grip ? Math.round(grip.rh * 10) / 10 : null };
+  // how far the other handles have already slid that fabric: a handle put there holds it where it is now
+  const tenth = (v: number) => Math.round(v * 10) / 10 || 0;
+  const slid = pull && grip ? { up: tenth(target[1] - at[1]), around: tenth(wrapAngle(target[0] - at[0]) * grip.rh) } : { up: 0, around: 0 };
+  return { ...here, radius: grip ? Math.round(grip.rh * 10) / 10 : null, ...slid };
 }
 
 /** An affine preview of where the fit puts the model: column-major 4x4 matrix in the goose's frame (a squeezed plain band is spread over the whole height). */
@@ -393,7 +423,7 @@ async function naturalFitWork(garment: ManifoldT, goose: ManifoldT, opts: Natura
 
   // the handles' pulls come first: the fabric is slid on the model as it stands, and everything after fits the model so pulled
   const grips = gripsOf(place, opts.handles, notes);
-  const pull = pullOf(place, grips);
+  const pull = pullOf(place, grips, notes);
   const maxEdge = Math.min(3, Math.max(1, gh / 50));
   let refined = garment.refineToLength(maxEdge);
   if (refined.numTri() > 3_000_000) refined = garment.refineToLength(maxEdge * 3);
@@ -408,8 +438,8 @@ async function naturalFitWork(garment: ManifoldT, goose: ManifoldT, opts: Natura
     });
     if (refined.status() !== 'NoError') throw new Error('the pulled model is not a valid solid; pull less, or make the handle larger');
     garment = refined;
-    const moved = grips.filter((g) => g.up !== 0 || g.around !== 0);
-    notes.push(`${moved.length} patch${moved.length === 1 ? '' : 'es'} slid along the body`);
+    const moved = grips.filter((g) => g.up !== 0 || g.around !== 0).length, still = grips.length - moved;
+    notes.push(`${moved} patch${moved === 1 ? '' : 'es'} slid along the body${still ? `, ${still} held where ${still === 1 ? 'it was' : 'they were'}` : ''}`);
   }
 
   // the goose about that axis: the drop-on seat from the garment's bottom to its top
@@ -641,13 +671,13 @@ async function naturalFitWork(garment: ManifoldT, goose: ManifoldT, opts: Natura
   if (bodies.length > kept.length) notes.push(`${bodies.length - kept.length} crumb(s) left out`);
   if (kept.length > 1) notes.push(`${kept.length} separate pieces`);
   solid = kept.length > 1 ? Manifold.union(kept) : kept[0];
-  let parts: ManifoldT[] | undefined;
+  let parts: ManifoldT[] | undefined, splitPlane: SplitPlane | undefined;
   if (opts.split && opts.split !== 'none') {
-    const o: GarmentOptions = { ...DEFAULT_GARMENT, hem: zBot, neck: zTop, split: opts.split, splitMagnets: opts.splitMagnets ?? 3, splitMagnetDiameter: opts.splitMagnetDiameter ?? 3, splitMagnetThickness: opts.splitMagnetThickness ?? 1 };
-    ({ solid, parts } = await splitGarment(solid, { centre: [px, py], front, shear: { sx: 0, sy: 0, z0: zBot } }, o, notes));
+    const o: GarmentOptions = { ...DEFAULT_GARMENT, hem: zBot, neck: zTop, split: opts.split, splitMagnets: opts.splitMagnets ?? 3, splitMagnetDiameter: opts.splitMagnetDiameter ?? 3, splitMagnetThickness: opts.splitMagnetThickness ?? 1, splitMove: opts.splitMove, splitTurn: opts.splitTurn, splitLean: opts.splitLean };
+    ({ solid, parts, plane: splitPlane } = await splitGarment(solid, { centre: [px, py], front, shear: { sx: 0, sy: 0, z0: zBot } }, o, notes));
   }
-  const out = opts.tags ? fromManifoldTagged(solid, opts.tags.firstID, opts.tags.count, opts.tags.fallback ?? 0) : { mesh: fromManifold(solid), faceMaterial: undefined };
-  return { solid, mesh: out.mesh, faceMaterial: out.faceMaterial, size: s, span: [zBot, zTop], mostNeeded: most, opened, parts, handles: opts.handles?.length ? marks : undefined, passage, notes };
+  const out = splitPlane && parts ? meshOfHalves(parts, opts.tags) : opts.tags ? fromManifoldTagged(solid, opts.tags.firstID, opts.tags.count, opts.tags.fallback ?? 0) : { mesh: fromManifold(solid), faceMaterial: undefined };
+  return { solid, mesh: out.mesh, faceMaterial: out.faceMaterial, size: s, span: [zBot, zTop], mostNeeded: most, opened, parts, splitPlane, handles: opts.handles?.length ? marks : undefined, passage, notes };
 }
 
 // each of these runs in a scope of its own, so the engine's memory for what it made on the way is given back (see scoped in fit.ts)

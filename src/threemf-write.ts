@@ -63,9 +63,10 @@ export interface MeshPart {
  * A 3MF of one object made of several parts, each a mesh of one material
  * (what `splitByMaterial` makes). Slicers that read components as parts of an
  * object (Bambu Studio, PrusaSlicer, OrcaSlicer) load it as one object with a
- * part per colour, already aligned.
+ * part per colour, already aligned. With `separate`, each part is an object
+ * of its own in the build instead.
  */
-export function write3mfParts(parts: MeshPart[], materials: Material[], name = 'accessory'): Uint8Array {
+export function write3mfParts(parts: MeshPart[], materials: Material[], name = 'accessory', separate = false): Uint8Array {
   const out: string[] = [];
   out.push('<?xml version="1.0" encoding="UTF-8"?>\n');
   out.push(MODEL_OPEN);
@@ -88,6 +89,13 @@ export function write3mfParts(parts: MeshPart[], materials: Material[], name = '
     }
     out.push('    </triangles>\n   </mesh>\n  </object>\n');
   });
+  if (separate) {
+    // objects of their own, each placed where it is: the halves of a split garment, to turn and arrange one by one
+    out.push(' </resources>\n <build>\n');
+    parts.forEach((_, i) => out.push(`  <item objectid="${i + 2}" />\n`));
+    out.push(' </build>\n</model>\n');
+    return packageOf(new TextEncoder().encode(out.join('')));
+  }
   const whole = parts.length + 2;
   out.push(`  <object id="${whole}" name="${escapeXml(name)}" type="model">\n   <components>\n`);
   parts.forEach((_, i) => out.push(`    <component objectid="${i + 2}" />\n`));
