@@ -1740,14 +1740,131 @@ async function moveMountTo(world: THREE.Vector3) {
 }
 
 
-let painting = false;
-function paintAt(e: PointerEvent) {
-  if (!paint || !fittedObject) return;
+// ---------- the brush: dabs along a stroke, on the surface the camera sees ----------
+type BrushShape = 'circle' | 'square' | 'sphere';
+let brushShape: BrushShape = 'circle';
+const brushRadius = () => Number($<HTMLInputElement>('brush').value);
+/** a stroke under way: where the pointer was at the last dab, on screen */
+let stroke: { last: [number, number]; changed: boolean } | null = null;
+/** where the last stroke ended, for Shift-click lines */
+let lastStrokeEnd: [number, number] | null = null;
+/** Space held: the left button pans */
+let spacePan = false;
+const v3 = new THREE.Vector3();
+/** The point of the part under a screen point, and its face: from the face map, the ray met with that face's plane. */
+function surfaceAt(x: number, y: number): { point: THREE.Vector3; face: number } | null {
+  if (!paint) return null;
+  const f = faceAt(x, y);
+  if (f < 0 || f >= paint.count) return null;
   const rect = renderer.domElement.getBoundingClientRect();
-  const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
-  raycaster.setFromCamera(ndc, camera);
-  const hit = raycaster.intersectObject(fittedObject)[0];
-  if (hit && paint.brush(hit.point, Number($<HTMLInputElement>('brush').value), activeMaterial)) updatePaintInfo();
+  raycaster.setFromCamera(new THREE.Vector2((x / rect.width) * 2 - 1, -(y / rect.height) * 2 + 1), camera);
+  const n = paint.faceNormals, c = paint.centroids;
+  const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(new THREE.Vector3(n[f * 3], n[f * 3 + 1], n[f * 3 + 2]), new THREE.Vector3(c[f * 3], c[f * 3 + 1], c[f * 3 + 2]));
+  const point = raycaster.ray.intersectPlane(plane, new THREE.Vector3()) ?? new THREE.Vector3(c[f * 3], c[f * 3 + 1], c[f * 3 + 2]);
+  return { point, face: f };
+}
+/** Millimetres per screen pixel at a world point. */
+function mmPerPixel(p: THREE.Vector3): number {
+  const dist = Math.max(0.01, camera.position.distanceTo(p));
+  return (2 * dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / Math.max(1, view.clientHeight);
+}
+/**
+ * Whether the camera sees a point of face f: nothing drawn in front of it at
+ * its pixel. The face drawn there is f itself or a neighbour, or lies behind
+ * the point (within a pixel or so), as the face map says.
+ */
+function pointVisible(ids: Int32Array, w: number, h: number) {
+  const p = paint!, n = p.faceNormals, c = p.centroids, cam = camera.position;
+  const perMm = (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / Math.max(1, h); // mm per pixel, per mm away
+  return (f: number, x: number, y: number, z: number): boolean => {
+    v3.set(x, y, z).project(camera);
+    const px = Math.floor(((v3.x + 1) / 2) * w), py = Math.floor(((1 - v3.y) / 2) * h);
+    if (px < 0 || py < 0 || px >= w || py >= h || v3.z > 1) return false;
+    const g = ids[py * w + px];
+    if (g < 0 || g === f || g >= p.count || p.touches(f, g)) return true;
+    // where the sight line to the point meets the plane of the face drawn there: beyond the point, or about at it, is fine
+    const dx = x - cam.x, dy = y - cam.y, dz = z - cam.z, len = Math.hypot(dx, dy, dz);
+    const denom = n[g * 3] * dx + n[g * 3 + 1] * dy + n[g * 3 + 2] * dz;
+    if (Math.abs(denom) < 1e-9 * len) return true;
+    const t = (n[g * 3] * (c[g * 3] - cam.x) + n[g * 3 + 1] * (c[g * 3 + 1] - cam.y) + n[g * 3 + 2] * (c[g * 3 + 2] - cam.z)) / denom;
+    const tol = Math.max(0.03, 1.5 * perMm * len);
+    return t * len >= len - tol;
+  };
+}
+/** Paints the brush at screen points (a stroke's dabs), in `material`. */
+function brushAt(points: [number, number][], material: number) {
+  const map = faceMap();
+  if (!paint || !map) return;
+  const centres: THREE.Vector3[] = [], seeds: number[] = [];
+  for (const [x, y] of points) { const s = surfaceAt(x, y); if (s) { centres.push(s.point); seeds.push(s.face); } }
+  if (!centres.length) return;
+  const r = brushRadius();
+  const q = camera.quaternion;
+  const axes = {
+    right: new THREE.Vector3(1, 0, 0).applyQuaternion(q).toArray(),
+    up: new THREE.Vector3(0, 1, 0).applyQuaternion(q).toArray(),
+    forward: new THREE.Vector3(0, 0, -1).applyQuaternion(q).toArray(),
+  };
+  const px = mmPerPixel(centres[0]);
+  const seen = brushShape !== 'sphere';
+  const n = paint.brush(centres, r, material, {
+    shape: brushShape,
+    axes,
+    // a circle or square reaches as deep as a surface 70° to the view still lies in it
+    depth: Math.max(3 * r, 4 * px),
+    seeds,
+    facing: seen ? frontFacing : undefined,
+    visible: seen ? pointVisible(map.ids, map.w, map.h) : undefined,
+    visibleEdge: Math.max(0.01, 0.75 * px),
+  });
+  // the counts under the view are a pass over every face: once at the end of the stroke, not at every dab
+  if (n) { if (stroke) stroke.changed = true; else updatePaintInfo(); }
+}
+/** Dabs from screen point a to b, spaced a fraction of the brush apart (just b when `from` is false). */
+function strokeTo(a: [number, number], b: [number, number], from = true) {
+  const s = surfaceAt(b[0], b[1]) ?? surfaceAt(a[0], a[1]);
+  const rPx = s ? brushRadius() / mmPerPixel(s.point) : 10;
+  const step = Math.max(1, rPx * 0.35);
+  const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const k = from ? Math.ceil(len / step) : 0;
+  const pts: [number, number][] = k ? [] : [b];
+  for (let i = 1; i <= k; i++) pts.push([a[0] + ((b[0] - a[0]) * i) / k, a[1] + ((b[1] - a[1]) * i) / k]);
+  const material = paintTool === 'eraser' ? 0 : activeMaterial;
+  for (let i = 0; i < pts.length; i += 12) brushAt(pts.slice(i, i + 12), material);
+}
+/** The colour under a screen point becomes the one painted with. */
+function pickColourAt(x: number, y: number): boolean {
+  if (!paint || !fittedObject) return false;
+  const rect = renderer.domElement.getBoundingClientRect();
+  raycaster.setFromCamera(new THREE.Vector2((x / rect.width) * 2 - 1, -(y / rect.height) * 2 + 1), camera);
+  const t = raycaster.intersectObject(fittedObject)[0]?.faceIndex ?? -1;
+  if (t < 0 || paint.triFace[t] < 0) { status('Click on the part to pick its colour.'); return false; }
+  activeMaterial = paint.materialAt(paint.triFace[t], paint.triLeaf[t]);
+  renderPalette();
+  status(`Painting with ${palette[activeMaterial]?.name ?? 'that colour'}.`);
+  return true;
+}
+function setBrushShape(shape: BrushShape) {
+  brushShape = shape;
+  for (const b of document.querySelectorAll<HTMLButtonElement>('#brush-shape button')) b.classList.toggle('active', b.dataset.shape === shape);
+  drawOverlay();
+}
+for (const b of document.querySelectorAll<HTMLButtonElement>('#brush-shape button')) b.onclick = () => setBrushShape(b.dataset.shape as BrushShape);
+/** Draws the brush's outline at the hover point: its size on the surface under it, as the camera sees it. */
+function drawBrushCursor(ctx: CanvasRenderingContext2D, x: number, y: number) {
+  const s = surfaceAt(x, y);
+  if (!s) return;
+  const rPx = brushRadius() / mmPerPixel(s.point);
+  ctx.save();
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = paintTool === 'eraser' ? '#ffffff' : palette[activeMaterial]?.color ?? '#f2b84b';
+  ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.shadowBlur = 2;
+  if (brushShape === 'sphere') ctx.setLineDash([4, 3]);
+  ctx.beginPath();
+  if (brushShape === 'square') ctx.rect(x - rPx, y - rPx, 2 * rPx, 2 * rPx);
+  else ctx.arc(x, y, Math.max(0.75, rPx), 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
 }
 function updatePaintInfo() {
   if (!paint) return;
@@ -1757,7 +1874,7 @@ function updatePaintInfo() {
 }
 
 // ---------- paint tools: bucket, corners, text ----------
-type PaintTool = 'brush' | 'bucket' | 'corners' | 'text' | 'image';
+type PaintTool = 'brush' | 'eraser' | 'bucket' | 'pick' | 'corners' | 'text' | 'image';
 let paintTool: PaintTool = 'brush';
 const overlay = $<HTMLCanvasElement>('overlay');
 let corners: [number, number][] = [];
@@ -1770,7 +1887,8 @@ let stampSettings: Partial<ImageSettings> = {};
 function setPaintTool(t: PaintTool) {
   paintTool = t;
   for (const b of document.querySelectorAll<HTMLButtonElement>('#paint-tools button')) b.classList.toggle('active', b.dataset.tool === t);
-  for (const x of ['brush', 'bucket', 'corners', 'text', 'image']) $(`tool-${x}`).classList.toggle('hidden', x !== t);
+  // the eraser is the brush in the base colour, with the brush's settings
+  for (const x of ['brush', 'bucket', 'pick', 'corners', 'text', 'image']) $(`tool-${x}`).classList.toggle('hidden', x !== (t === 'eraser' ? 'brush' : t));
   if (t !== 'corners') clearCorners();
   drawOverlay();
 }
@@ -1922,6 +2040,7 @@ function drawOverlay() {
     ctx.strokeStyle = '#f2b84b'; ctx.lineWidth = 1.5; ctx.stroke();
     for (const [x, y] of corners) { ctx.beginPath(); ctx.arc(x, y, 4, 0, Math.PI * 2); ctx.fillStyle = '#f2b84b'; ctx.fill(); }
   }
+  if ((paintTool === 'brush' || paintTool === 'eraser') && hover && !spacePan) drawBrushCursor(ctx, hover[0], hover[1]);
   if (paintTool === 'text' && hover) {
     const f = faceAt(hover[0], hover[1]);
     placeText(ctx, hover[0], hover[1], textOptions().size * pixelsPerMm(f), 'stroke');
@@ -2079,10 +2198,13 @@ function setTab(name: string) {
   if (name === 'goose' && !slotsBuilt && !figureBuilt && !slotsBuilding) void buildSlotsNow();
   if (name !== 'accessory') { showGizmo(false); setMoveMode(false); }
   drawOverlay();
-  // in paint mode the left button paints and the right button orbits
+  // in paint mode the left button paints, the right button orbits (with Shift, Ctrl or Cmd it pans), the middle one pans,
+  // and the wheel zooms towards the cursor, to get close to a small spot
   controls.mouseButtons = name === 'paint'
-    ? { LEFT: null as unknown as THREE.MOUSE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE }
+    ? { LEFT: null as unknown as THREE.MOUSE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE }
     : { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
+  controls.zoomToCursor = name === 'paint';
+  setSpacePan(false);
 }
 for (const b of document.querySelectorAll<HTMLButtonElement>('.tabs button')) b.onclick = () => {
   const name = b.dataset.tab!;
@@ -2092,16 +2214,66 @@ for (const b of document.querySelectorAll<HTMLButtonElement>('.tabs button')) b.
 };
 renderer.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
 renderer.domElement.addEventListener('pointerdown', (e) => {
-  if (tab !== 'paint' || e.button !== 0 || !paint || paintTool !== 'brush') return;
-  painting = true;
+  if (tab !== 'paint' || e.button !== 0 || !paint || spacePan) return;
+  if (e.altKey) { pickColourAt(...local(e)); return; }
+  if (paintTool !== 'brush' && paintTool !== 'eraser') return;
+  const here = local(e);
   paint.snapshot();
-  paintAt(e);
+  stroke = { last: here, changed: false };
+  // Shift: a straight line from where the last stroke ended
+  if (e.shiftKey && lastStrokeEnd) strokeTo(lastStrokeEnd, here);
+  else strokeTo(here, here, false);
+  renderer.domElement.setPointerCapture(e.pointerId);
 });
 renderer.domElement.addEventListener('pointermove', (e) => {
-  if (painting) paintAt(e);
-  if (tab === 'paint' && (paintTool === 'text' || paintTool === 'corners' || paintTool === 'image')) { hover = local(e); drawOverlay(); }
+  if (tab !== 'paint') return;
+  if (stroke) {
+    const here = local(e);
+    strokeTo(stroke.last, here);
+    stroke.last = here;
+  }
+  // the outline and previews follow the pointer, but not while the view turns (the face map would be drawn again every move)
+  const turning = !stroke && e.buttons !== 0;
+  hover = turning ? null : local(e);
+  if (paintTool !== 'bucket' && paintTool !== 'pick') drawOverlay();
 });
-window.addEventListener('pointerup', () => { painting = false; });
+window.addEventListener('pointerup', () => {
+  if (!stroke) return;
+  lastStrokeEnd = stroke.last;
+  const changed = stroke.changed;
+  stroke = null;
+  if (changed) updatePaintInfo();
+});
+/** Space held in Paint: the left button pans the view instead of painting. */
+function setSpacePan(on: boolean) {
+  if (spacePan === on) return;
+  spacePan = on;
+  if (tab === 'paint') controls.mouseButtons = { ...controls.mouseButtons, LEFT: on ? THREE.MOUSE.PAN : (null as unknown as THREE.MOUSE) };
+  renderer.domElement.style.cursor = on ? 'grab' : '';
+  drawOverlay();
+}
+window.addEventListener('keydown', (e) => {
+  if (tab !== 'paint') return;
+  const target = e.target as HTMLElement;
+  if (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA') return;
+  if (e.code === 'Space') { e.preventDefault(); if (!stroke) setSpacePan(true); return; }
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === '[' || e.key === ']') {
+    // a fifth smaller or larger each press, so small sizes are as easy to reach as big ones
+    const range = $<HTMLInputElement>('brush');
+    const v = Math.max(Number(range.min), Math.min(Number(range.max), brushRadius() * (e.key === ']' ? 1.25 : 0.8)));
+    range.value = String(Math.round(v * 100) / 100);
+    range.dispatchEvent(new Event('input', { bubbles: true }));
+    status(`Brush radius ${range.value} mm.`);
+    return;
+  }
+  const keyTool: Record<string, PaintTool> = { b: 'brush', e: 'eraser', g: 'bucket', i: 'pick' };
+  const t = keyTool[e.key.toLowerCase()];
+  if (t && !e.shiftKey) setPaintTool(t);
+});
+window.addEventListener('keyup', (e) => { if (e.code === 'Space') setSpacePan(false); });
+window.addEventListener('blur', () => setSpacePan(false));
+$<HTMLInputElement>('brush').addEventListener('input', drawOverlay);
 
 // ---------- the neck band ----------
 function neckOptions(): NeckOptions {
@@ -3010,7 +3182,10 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   if (Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 4) return; // a drag, not a click
   if (tab === 'paint' && e.button === 0 && paint && fittedObject) {
     const [x, y] = local(e);
-    if (paintTool === 'bucket') {
+    if (e.altKey || spacePan) return; // a colour picked on the way down, or the end of a pan
+    if (paintTool === 'pick') {
+      pickColourAt(x, y);
+    } else if (paintTool === 'bucket') {
       // the drawn triangle under the cursor says which face, and which piece of it when it is painted in part
       const rect = renderer.domElement.getBoundingClientRect();
       raycaster.setFromCamera(new THREE.Vector2((x / rect.width) * 2 - 1, -(y / rect.height) * 2 + 1), camera);
@@ -3018,7 +3193,11 @@ renderer.domElement.addEventListener('pointerup', (e) => {
       const t = hit?.faceIndex ?? -1;
       if (t < 0 || paint.triFace[t] < 0) { status('Click on the part to fill a region.'); return; }
       paint.snapshot();
-      const n = paint.bucket(paint.triFace[t], paint.triLeaf[t], activeMaterial, Number($<HTMLInputElement>('bucket-angle').value));
+      const n = paint.bucket(paint.triFace[t], paint.triLeaf[t], activeMaterial, {
+        maxAngleDeg: Number($<HTMLInputElement>('bucket-angle').value),
+        smart: $<HTMLInputElement>('bucket-smart').checked,
+        specks: $<HTMLInputElement>('bucket-specks').checked,
+      });
       updatePaintInfo();
       status(n ? `Filled ${n.toLocaleString()} faces ${palette[activeMaterial].name}.` : 'That region is already this colour.');
     } else if (paintTool === 'corners') {
@@ -3592,6 +3771,26 @@ if (isDesktop()) document.documentElement.classList.add('desktop');
     }
     return out;
   },
+  /** the paint's area per palette colour, mm², over the faces that look along (x, y, z) (for checking which side of a wall took paint) */
+  paintAreasFacing(x: number, y: number, z: number) {
+    if (!paint) return null;
+    const b = paint.baked(), P = b.mesh.positions, T = b.mesh.triangles, out: Record<number, number> = {};
+    for (let i = 0; i < T.length / 3; i++) {
+      const p = [0, 1, 2].map((k) => T[i * 3 + k] * 3);
+      const u = [0, 1, 2].map((d) => P[p[1] + d] - P[p[0] + d]), v = [0, 1, 2].map((d) => P[p[2] + d] - P[p[0] + d]);
+      const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]], a = Math.hypot(n[0], n[1], n[2]) / 2;
+      if (!a || (n[0] * x + n[1] * y + n[2] * z) / (2 * a) < 0.5) continue;
+      out[b.faceMaterial[i]] = (out[b.faceMaterial[i]] ?? 0) + a;
+    }
+    return out;
+  },
+  /** a world point as the view shows it, in page pixels */
+  worldOnScreen(x: number, y: number, z: number) {
+    const v = new THREE.Vector3(x, y, z).project(camera), rect = renderer.domElement.getBoundingClientRect();
+    return [rect.left + ((v.x + 1) / 2) * rect.width, rect.top + ((1 - v.y) / 2) * rect.height];
+  },
+  get brushRadius() { return brushRadius(); },
+  get activeColour() { return activeMaterial; },
   /** the model's width along x over a band of heights, in its own frame (for checking which way up a picture is) */
   accessoryWidth(zLo: number, zHi: number) {
     if (!accessoryMesh) return 0;
