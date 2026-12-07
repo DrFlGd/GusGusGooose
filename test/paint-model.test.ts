@@ -196,3 +196,81 @@ test('paint moves with the part: a transfer after a move keeps each colour and t
     assert.ok(Math.abs((f.get(m) ?? 0) - w) / w < 0.02, `fine, colour ${m}: ${f.get(m)} vs ${w}`);
   }
 });
+
+/** A plate `w` × `d` × `h` mm, its top at z = h, from Manifold (closed, two triangles a side). */
+async function plate(w: number, d: number, h: number): Promise<IndexedMesh> {
+  const { Manifold } = await manifold();
+  return fromManifold(Manifold.cube([w, d, h], true).translate([0, 0, h / 2]));
+}
+/** Area per material over the faces that look along +z (up) or −z (down). */
+function sideAreas(model: PaintModel, up: boolean): Map<number, number> {
+  const b = model.baked(), P = b.mesh.positions, T = b.mesh.triangles, out = new Map<number, number>();
+  for (let i = 0; i < T.length / 3; i++) {
+    const p = [0, 1, 2].map((k) => [P[T[i * 3 + k] * 3], P[T[i * 3 + k] * 3 + 1], P[T[i * 3 + k] * 3 + 2]]);
+    const u = p[1].map((x, d) => x - p[0][d]), v = p[2].map((x, d) => x - p[0][d]);
+    const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]], a = Math.hypot(n[0], n[1], n[2]) / 2;
+    if (!a || (up ? n[2] : -n[2]) / (2 * a) < 0.5) continue;
+    out.set(b.faceMaterial[i], (out.get(b.faceMaterial[i]) ?? 0) + a);
+  }
+  return out;
+}
+const TOP_DOWN = { right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, -1] };
+/** the face of the plate under (x, y) seen from above: one of its top triangles */
+function topFace(model: PaintModel, x: number, y: number): number {
+  for (let f = 0; f < model.count; f++) {
+    if (model.faceNormals[f * 3 + 2] < 0.9) continue;
+    const t = [0, 1, 2].map((k) => model.mesh.triangles[f * 3 + k]).map((v) => [model.mesh.positions[v * 3], model.mesh.positions[v * 3 + 1]]);
+    const s = (a: number[], b: number[]) => (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
+    const s1 = s(t[0], t[1]), s2 = s(t[1], t[2]), s3 = s(t[2], t[0]);
+    if ((s1 >= 0 && s2 >= 0 && s3 >= 0) || (s1 <= 0 && s2 <= 0 && s3 <= 0)) return f;
+  }
+  return -1;
+}
+
+test('the old ball brush paints through a thin plate; on the surface from the face under it, it does not', async () => {
+  const mesh = await plate(40, 30, 1.2);
+  const through = new PaintModel(mesh);
+  through.brush({ x: 0, y: 0, z: 1.2 }, 3, 1);
+  assert.ok((sideAreas(through, false).get(1) ?? 0) > 20, 'the ball reaches the underside 1.2 mm below');
+  const surface = new PaintModel(mesh);
+  surface.brush({ x: 0, y: 0, z: 1.2 }, 3, 1, { seeds: [topFace(surface, 0, 0)] });
+  assert.equal(sideAreas(surface, false).get(1) ?? 0, 0, 'nothing underneath');
+  assert.ok(Math.abs((sideAreas(surface, true).get(1) ?? 0) - Math.PI * 9) < 1.5);
+});
+
+test('circle and square brushes as the camera sees them, only where it can see', async () => {
+  const mesh = await plate(40, 30, 1.2);
+  const model = new PaintModel(mesh);
+  // from above: the top is seen, the underside is not
+  const visible = (f: number) => model.faceNormals[f * 3 + 2] > 0.5;
+  const opts = { axes: TOP_DOWN, depth: 9, facing: visible, visible: (f: number) => visible(f) };
+  model.brush({ x: -8, y: 0, z: 1.2 }, 3, 1, { ...opts, shape: 'circle', seeds: [topFace(model, -8, 0)] });
+  model.brush({ x: 8, y: 0, z: 1.2 }, 2, 2, { ...opts, shape: 'square', seeds: [topFace(model, 8, 0)] });
+  const top = sideAreas(model, true), under = sideAreas(model, false);
+  assert.ok(Math.abs((top.get(1) ?? 0) - Math.PI * 9) < 1.5, `circle ${top.get(1)}`);
+  assert.ok(Math.abs((top.get(2) ?? 0) - 16) < 0.5, `square ${top.get(2)}`);
+  assert.ok(!under.get(1) && !under.get(2), 'the deep circle (9 mm) took nothing on the hidden underside');
+  // a stroke of dabs along a line: a band
+  const band = new PaintModel(mesh);
+  const centres = Array.from({ length: 81 }, (_, i) => ({ x: -10 + i / 4, y: 0, z: 1.2 }));
+  band.brush(centres, 1, 3, { ...opts, shape: 'circle', seeds: centres.map((c) => topFace(band, c.x, c.y)) });
+  const a = sideAreas(band, true).get(3) ?? 0;
+  assert.ok(Math.abs(a - (20 * 2 + Math.PI)) < 1.5, `band ${a}`);
+});
+
+test('a brush 0.1 mm across paints a dot of that size', async () => {
+  const model = new PaintModel(await plate(40, 30, 1.2));
+  model.brush({ x: 1, y: 1, z: 1.2 }, 0.1, 1, { seeds: [topFace(model, 1, 1)] });
+  const a = sideAreas(model, true).get(1) ?? 0;
+  assert.ok(Math.abs(a - Math.PI * 0.01) < 0.012, `dot ${a}`);
+});
+
+test('the colour of a leaf, and of a whole triangle', () => {
+  const model = new PaintModel(square());
+  model.brush({ x: 10, y: -10, z: 0 }, 3, 2);
+  const f = [...model.trees.keys()][0];
+  let red = -1, k = 0;
+  forEachLeaf(model.trees.get(f)!, (l) => { if (red < 0 && l.material === 2) red = k; k++; });
+  assert.equal(model.materialAt(f, red), 2);
+  assert.equal(model.materialAt(1 - f), 0);
+});

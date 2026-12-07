@@ -123,8 +123,34 @@ export class PaintState extends PaintModel {
   /** Drawn triangles to upload (not needed when everything goes up anyway). */
   private mark(start: number, size: number) {
     if (this.full) return;
-    if (this.ranges.length >= 400) { this.full = true; this.ranges = []; return; }
+    if (this.ranges.length >= 50000) { this.full = true; this.ranges = []; return; }
     this.ranges.push([start, size]);
+  }
+
+  /**
+   * The ranges to upload, at most `most` of them: sorted, touching ones
+   * joined, then the smallest gaps closed, so a stroke over a few thousand
+   * scattered faces sends a few spans and not the whole part.
+   */
+  private spans(most = 64): [number, number][] {
+    const r = this.ranges.sort((a, b) => a[0] - b[0]);
+    const out: [number, number][] = [];
+    for (const [s, n] of r) {
+      const last = out[out.length - 1];
+      if (last && s <= last[0] + last[1]) last[1] = Math.max(last[1], s + n - last[0]);
+      else out.push([s, n]);
+    }
+    if (out.length <= most) return out;
+    // keep only the gaps as wide as the (most − 1)-th widest, which leaves about `most` spans
+    const gaps = out.slice(1).map((x, i) => x[0] - (out[i][0] + out[i][1])).sort((a, b) => b - a);
+    const keep = gaps[most - 2];
+    const merged: [number, number][] = [out[0]];
+    for (let i = 1; i < out.length; i++) {
+      const last = merged[merged.length - 1];
+      if (out[i][0] - (last[0] + last[1]) < keep) last[1] = out[i][0] + out[i][1] - last[0];
+      else merged.push(out[i]);
+    }
+    return merged;
   }
 
   /** Catches the drawn triangles up with the paint. */
@@ -146,10 +172,11 @@ export class PaintState extends PaintModel {
     }
     this.dirty.clear();
     this.geometry.setDrawRange(0, this.end * 3);
+    const spans = this.full ? [] : this.spans();
     for (const name of ['position', 'normal', 'color', 'faceId']) {
       const a = this.geometry.getAttribute(name) as THREE.BufferAttribute;
       a.clearUpdateRanges();
-      if (!this.full) for (const [s, n] of this.ranges) a.addUpdateRange(s * 9, n * 9);
+      for (const [s, n] of spans) a.addUpdateRange(s * 9, n * 9);
       a.needsUpdate = true;
     }
     this.ranges = [];

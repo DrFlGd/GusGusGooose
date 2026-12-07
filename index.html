@@ -525,25 +525,37 @@
         <div class="step">
           <h2>Tool</h2>
           <div class="toolbar" id="paint-tools">
-            <button data-tool="brush" class="active" title="Drag to paint">Brush</button>
-            <button data-tool="bucket" title="Click a region to fill it">Bucket</button>
+            <button data-tool="brush" class="active" title="Drag to paint (B)">Brush</button>
+            <button data-tool="eraser" title="Drag to paint back to the base colour (E)">Eraser</button>
+            <button data-tool="bucket" title="Click a region to fill it (G)">Bucket</button>
+            <button data-tool="pick" title="Click the part to paint with the colour there (I, or Alt-click with any tool)">Pick</button>
             <button data-tool="corners" title="Click corners, fill inside">Corners</button>
             <button data-tool="text" title="Stamp text">Text</button>
             <button data-tool="image" title="Stamp a picture">Image</button>
           </div>
           <div id="tool-brush" class="tool">
-            <div class="slider">
-              <div class="slider-head"><span>Brush radius</span><span class="val"><input type="number" id="brush-num" step="0.5" min="0.5" max="15" /><span class="unit">mm</span></span></div>
-              <input type="range" id="brush" min="0.5" max="15" step="0.5" value="3" />
+            <div class="segmented" id="brush-shape" role="radiogroup" aria-label="Brush shape">
+              <button type="button" data-shape="circle" class="active" title="A circle as you see it, on the surface you can see">Circle</button>
+              <button type="button" data-shape="square" title="A square as you see it, on the surface you can see">Square</button>
+              <button type="button" data-shape="sphere" title="A ball around the point, over the surface it touches: reaches round edges and into folds you cannot see">Sphere</button>
             </div>
-            <p class="small muted">Left-drag paints, right-drag orbits.</p>
+            <div class="slider">
+              <div class="slider-head"><span>Brush radius</span><span class="val"><input type="number" id="brush-num" step="0.05" min="0.05" max="15" /><span class="unit">mm</span></span></div>
+              <input type="range" id="brush" min="0.05" max="15" step="0.05" value="3" />
+            </div>
+            <p id="brush-hint" class="small muted">Left-drag paints the surface you can see, Shift-click draws a straight line from the last stroke. [ and ] change the size. Right-drag orbits; middle-drag, Shift + right-drag or Space + drag pans; the wheel zooms to the cursor.</p>
           </div>
           <div id="tool-bucket" class="tool hidden">
             <div class="slider">
               <div class="slider-head"><span>Stop at edges sharper than</span><span class="val"><input type="number" id="bucket-angle-num" step="5" min="5" max="180" /><span class="unit">°</span></span></div>
               <input type="range" id="bucket-angle" min="5" max="180" step="5" value="40" />
             </div>
+            <label class="check" title="Lets the fill round the bends of a curved, organic surface made of coarse triangles, and stop only at an edge that bends much more than the surface around it (or more than twice the angle)"><input type="checkbox" id="bucket-smart" checked /> Smart edges: follow curved surfaces, stop at real creases</label>
+            <label class="check" title="Small patches of the same colour that the fill went round (crumpled or noisy spots, tiny slivers) are filled too"><input type="checkbox" id="bucket-specks" checked /> Fill the small specks it skips</label>
             <p class="small muted">Click the part: the fill spreads from there until it meets another colour or a crease. 180° stops only at colours.</p>
+          </div>
+          <div id="tool-pick" class="tool hidden">
+            <p class="small muted">Click the part to make the colour there the one you paint with. Alt-click does the same with any tool.</p>
           </div>
           <div id="tool-corners" class="tool hidden">
             <p class="small muted">Click the corners of an area on the part; double-click or press Fill to colour everything you can see inside them. Esc or Clear starts over.</p>
