@@ -367,6 +367,14 @@
                 </select>
               </div>
               <div id="nat-draw-row" class="field hidden"><span>Draw it in by up to</span><span class="val"><input type="number" id="nat-draw-max" min="0" step="1" value="30" /><span class="unit">mm</span></span></div>
+              <label class="check"><input type="checkbox" id="nat-leg-holes" /> Leg holes: close under the belly, a hole round each leg</label>
+              <label id="nat-leg-align-row" class="check hidden"><input type="checkbox" id="nat-leg-align" checked /> Line its legs up with the goose's</label>
+              <div class="field"><span>Straps</span>
+                <select id="nat-straps">
+                  <option value="auto" selected>Lay them on the body</option>
+                  <option value="off">Leave them as they are</option>
+                </select>
+              </div>
             </div>
             <div id="fit-wrap" class="hidden" data-for="wrap">
               <div class="field"><span>Keep the top in proportion</span><span class="val"><input type="number" id="cloth-keep-top" step="1" min="0" value="30" /><span class="unit">mm</span></span></div>
@@ -380,6 +388,8 @@
               <p class="muted small">The model keeps its own shape at one scale and stands with its collar round the neck. The goose is carved out of its inside, and the wall only moves where the goose would come through it. It is shown where it will stand.</p>
               <p class="muted small"><b>Size and Height range.</b> The two rings on the <span class="cw">goose</span> show the range: drag a ring's knob up or down, or use the sliders. The bottom edge sits on the lower ring. Left on auto, the size is the largest that keeps the top edge under the upper ring. With a size typed, the top follows from the size: the upper ring is dimmed and shows where the top edge lands.</p>
               <p class="muted small"><b>Back.</b> Covered, the default, draws the wall out over the back and tail. Open cuts the wall away where they come through, after easing it out by the amount given.</p>
+              <p class="muted small"><b>Leg holes.</b> For shorts, rompers and lederhosen: the outfit closes under the belly and each leg of the <span class="cw">goose</span> goes through a hole. It cannot slide on, so split it front and back: the cut goes through both leg holes and the halves close round the legs. If the model has legs of its own, <i>Line its legs up</i> sizes, turns and places it so they go round the goose's legs, and the height range is not used.</p>
+              <p class="muted small"><b>Straps.</b> When the model's top is straps rather than a collar, it is sized by its body instead of the strap tops, and the straps and the body are drawn in to rest on the <span class="cw">goose</span>. Straps can only lie flat on the neck when the outfit is split (or has leg holes); otherwise they keep room for the head.</p>
               <p class="muted small"><b>Draw fabric in.</b> A model cut for a deeper chest or a wider neck stands off the goose. Drawing it in moves the wall toward the body, to 1 mm off it, by no more than the limit. The collar closes on the neck too, so check that the head still goes through, or split the garment.</p>
               <p class="muted small"><b>Wall thickness</b> is the least wall kept over the goose.</p>
             </details>

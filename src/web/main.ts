@@ -2254,7 +2254,13 @@ function updateRings() {
     const b = boxNumber('nat-bottom'), t = boxNumber('nat-top'), size = boxNumber('nat-size');
     lo = Number.isFinite(b) ? b : 40;
     hi = Number.isFinite(t) ? t : 124;
-    if (Number.isFinite(size)) {
+    const legs = $<HTMLInputElement>('nat-leg-holes').checked && $<HTMLInputElement>('nat-leg-align').checked && accessoryManifold && gooseManifold ? frameNow() : null;
+    if (legs?.legsAligned) {
+      // lined up with the goose's legs: the model stands by them, and the rings only show where it lands
+      [lo, hi] = legs.span;
+      dim = true;
+      note = `Lined up with the goose's legs, it sits from ${lo.toFixed(0)} to ${hi.toFixed(0)} mm. Untick Line its legs up to use the height range.`;
+    } else if (Number.isFinite(size)) {
       dim = true;
       if (accessoryManifold && gooseManifold) {
         hi = frameNow().span[1];
@@ -2265,7 +2271,7 @@ function updateRings() {
     const o = garmentOptions();
     lo = o.hem!; hi = o.neck!;
   }
-  placeRing(hemRing, lo);
+  placeRing(hemRing, lo, kind === 'natural' && dim && note.startsWith('Lined'));
   neckRing.visible = hi !== null;
   if (hi !== null) placeRing(neckRing, hi, dim);
   $('nat-top-slider').classList.toggle('dim', dim);
@@ -2320,6 +2326,7 @@ function naturalOptions(): NaturalOptions {
     turn: o.garmentTurn, garmentShift: o.garmentShift, garmentBand: o.garmentBand, garmentCrop: o.garmentCrop, smoothModel: o.smoothModel,
     clearance: o.clearance, minWall: Math.max(0.4, o.thickness ?? 1.2), collar: o.collar,
     collarGap: o.collarGap, neckSpread: o.neckSpread, neckSpreadHeight: o.neckSpreadHeight, formFit: o.formFit,
+    legHoles: $<HTMLInputElement>('nat-leg-holes').checked, legAlign: $<HTMLInputElement>('nat-leg-align').checked, straps: $<HTMLSelectElement>('nat-straps').value === 'off' ? 'off' : 'auto',
     split: o.split, splitMagnets: o.splitMagnets, splitMagnetDiameter: o.splitMagnetDiameter, splitMagnetThickness: o.splitMagnetThickness,
     splitMove: o.splitMove, splitTurn: o.splitTurn, splitLean: o.splitLean, splitPads: o.splitPads, splitSites: o.splitSites,
     tags: o.tags, handles: readHandles(),
@@ -2332,6 +2339,7 @@ function updateFitControls() {
   $('fit-wrap').classList.toggle('hidden', natural);
   $('nat-push-row').classList.toggle('hidden', $<HTMLSelectElement>('nat-back').value === 'cover');
   $('nat-draw-row').classList.toggle('hidden', $<HTMLSelectElement>('nat-draw').value === 'none');
+  $('nat-leg-align-row').classList.toggle('hidden', !$<HTMLInputElement>('nat-leg-holes').checked);
   if (!natural) setGrabMode(false);
   updateClothPanel();
   renderHandleList();
@@ -2374,6 +2382,7 @@ for (const b of $('cloth-mode').querySelectorAll<HTMLButtonElement>('button')) b
 for (const b of $('cloth-groups').querySelectorAll<HTMLButtonElement>('button')) b.onclick = () => showClothGroup(b.dataset.group!);
 $('cloth-split').addEventListener('change', updateClothPanel);
 $('nat-draw').addEventListener('change', updateFitControls);
+for (const id of ['nat-leg-holes', 'nat-leg-align', 'nat-straps']) $(id).addEventListener('change', () => { updateFitControls(); wrapPreview(); updateRings(); });
 
 /** where the loaded model stands for the natural fit, kept per model and placing (see `frameNow`) */
 let frameCount = 0;
@@ -2384,7 +2393,7 @@ let frameMemo: { garment: ManifoldT; goose: ManifoldT; key: string; frame: Retur
  */
 function frameNow() {
   const n = naturalOptions();
-  const key = JSON.stringify([n.bottom, n.top, n.size, n.turn, n.garmentShift, n.garmentBand, n.garmentCrop, n.plain]);
+  const key = JSON.stringify([n.bottom, n.top, n.size, n.turn, n.garmentShift, n.garmentBand, n.garmentCrop, n.plain, n.legHoles, n.legAlign, n.straps, n.clearance, n.minWall]);
   if (!frameMemo || frameMemo.garment !== accessoryManifold || frameMemo.goose !== gooseManifold || frameMemo.key !== key) {
     frameMemo = { garment: accessoryManifold!, goose: gooseManifold, key, frame: naturalFrame(accessoryManifold!, gooseManifold, n) };
     frameCount++;

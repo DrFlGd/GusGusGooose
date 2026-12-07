@@ -94,6 +94,13 @@ export interface NaturalOptions {
    */
   legHoles?: boolean;
   /**
+   * With leg holes, when the model has two legs of its own (shorts, a romper): line them up with the goose's legs
+   * (default true). The size comes from how far apart the legs are, the model is turned and moved so each of its legs
+   * stands round one of the goose's, and its bottom so that its inside starts just under the belly. A size typed in is
+   * kept; the bottom and top heights are not used then.
+   */
+  legAlign?: boolean;
+  /**
    * 'auto' (default): when the model has straps (its top does not go round, and stands on the body at two places or
    * more), it is sized by its body: the straps' feet land where the body narrows into the neck. Then the straps are
    * laid on the body (drawn in all the way, to the ease off it) and the outfit's body is drawn in all round (by up to
@@ -159,8 +166,8 @@ export interface NaturalResult {
   handles?: ([number, number, number] | null)[];
   /** with the 'back' collar: how far forward the garment is held while it goes over the head (mm), the height above its seat at which it slides back (mm), and the way the goose faces (radians) */
   passage?: { forward: number; lift: number; front: number };
-  /** with leg holes: the centre of each leg where it goes through, and the height of the floor's top (under the belly) */
-  legs?: { centres: [number, number][]; floor: number };
+  /** with leg holes: the centre of each leg where it goes through, the height of the floor's top (under the belly), and whether the model's own legs were lined up with them */
+  legs?: { centres: [number, number][]; floor: number; aligned: boolean };
   /** straps found on the model: how many, and the height on the goose where the outfit's body ends and they start */
   straps?: { count: number; from: number };
   notes: string[];
@@ -343,6 +350,46 @@ function strapsOf(source: ManifoldT, key: string, garment: ManifoldT, gcx: numbe
   return found;
 }
 
+/** A loop's centre of area. */
+function centroidOf(l: [number, number][]): [number, number] {
+  let a = 0, x = 0, y = 0;
+  for (let i = 0; i < l.length; i++) { const [x0, y0] = l[i], [x1, y1] = l[(i + 1) % l.length], c = x0 * y1 - x1 * y0; a += c; x += (x0 + x1) * c; y += (y0 + y1) * c; }
+  return Math.abs(a) > 1e-9 ? [x / (3 * a), y / (3 * a)] : l[0];
+}
+/** The goose's two legs a few millimetres under the belly (the thighs): their centres, the two largest pieces there (pins inside them are left out). */
+function gooseLegCentres(legs: LegScan): [[number, number], [number, number]] | null {
+  const at = legs.slices.filter((sl) => sl.z <= legs.clear - 3).pop() ?? legs.slices[legs.slices.length - 1];
+  const big = at.loops.map((l) => ({ l, a: Math.abs(loopArea(l)) })).sort((p, q) => q.a - p.a);
+  if (big.length < 2 || big[1].a < 0.3 * big[0].a) return null;
+  return [centroidOf(big[0].l), centroidOf(big[1].l)];
+}
+/**
+ * A model's own two legs (its frame): from its bottom up, the first sections in two pieces of about the same size, up to
+ * where they join (the crotch) and then to where the model is hollow above that (its inside starts). Null when its
+ * bottom is not two legs.
+ */
+function modelLegs(garment: ManifoldT, gz0: number, gh: number): { a: [number, number]; b: [number, number]; inside: number } | null {
+  const step = gh / 240, pieces = (z: number) => outlinesOf(garment.slice(z).toPolygons() as [number, number][][], 0.002 * gh * gh).sort((p, q) => q.area - p.area);
+  let first = NaN, joined = NaN;
+  for (let z = gz0 + step; z < gz0 + 0.45 * gh; z += step) {
+    const p = pieces(z);
+    const two = p.length >= 2 && p[1].area > 0.4 * p[0].area;
+    if (Number.isNaN(first)) { if (two) first = z; continue; }
+    if (!two) { joined = z; break; }
+  }
+  if (!Number.isFinite(first) || !Number.isFinite(joined) || joined - first < 0.04 * gh) return null;
+  const mid = pieces((first + joined) / 2);
+  const a = centroidOf(mid[0].loop), b = centroidOf(mid[1].loop);
+  // the inside: the first section above the crotch with a hole of some size in it
+  let inside = NaN;
+  for (let z = joined; z < gz0 + 0.8 * gh; z += step) {
+    const polys = garment.slice(z).toPolygons() as [number, number][][];
+    if (polys.some((l) => -loopArea(l) > 0.01 * gh * gh)) { inside = z; break; }
+  }
+  if (!Number.isFinite(inside)) inside = joined + 0.1 * gh;
+  return { a, b, inside };
+}
+
 /** Where the model stands and how big: everything `naturalFit` decides before it touches the mesh. */
 function placement(garment: ManifoldT, goose: ManifoldT, opts: NaturalOptions, notes: string[]) {
   let zBot = opts.bottom ?? 40;
@@ -350,19 +397,19 @@ function placement(garment: ManifoldT, goose: ManifoldT, opts: NaturalOptions, n
   // between it and the legs-only part below (z=35.5 on the goose, whose legs join the belly at about 37.5)
   const legs = opts.legHoles ? legScan(goose) : null;
   const clearance = opts.clearance ?? 0.4, floorT = Math.max(1, opts.minWall ?? 1.2);
-  let floorTop = NaN;
+  let floorTop = NaN, lowered = '';
   if (opts.legHoles && !legs) notes.push(`no legs were found under the body: leg holes left out`);
   if (legs) {
     floorTop = legs.clear - clearance;
     const most = Math.floor((floorTop - floorT) * 2) / 2;
     if (opts.bottom === undefined) zBot = most;
-    else if (zBot > most) { notes.push(`with leg holes the bottom edge comes down to z=${most.toFixed(1)} (from ${zBot}), under the belly`); zBot = most; }
+    else if (zBot > most) { lowered = `with leg holes the bottom edge comes down to z=${most.toFixed(1)} (from ${zBot}), under the belly`; zBot = most; }
   }
   // (a solid closed bottom is cut off as ever: a bottom with leg holes in it is not one, and is kept)
   const floor = opts.floor ?? 'auto';
   const t = trimGarment(garment, { floor, garmentBand: opts.garmentBand, garmentCrop: opts.garmentCrop, garmentShift: opts.garmentShift }, notes);
-  const { bb, gcx, gcy } = t;
-  const straps = opts.straps === 'off' ? null : strapsOf(garment, JSON.stringify([floor, opts.garmentBand, opts.garmentCrop, opts.garmentShift]), t.garment, gcx, gcy);
+  const { bb } = t;
+  const straps = opts.straps === 'off' ? null : strapsOf(garment, JSON.stringify([floor, opts.garmentBand, opts.garmentCrop, opts.garmentShift]), t.garment, t.gcx, t.gcy);
   const gz0 = bb.min[2], gh = bb.max[2] - gz0;
   // height map: uniform, except a plain band squeezed to `factor`, its ends eased over 4 mm so the map has no kink
   const pl = opts.plain && opts.plain.to > opts.plain.from && opts.plain.factor < 1 ? opts.plain : undefined;
@@ -376,17 +423,44 @@ function placement(garment: ManifoldT, goose: ManifoldT, opts: NaturalOptions, n
   for (let j = 1; j <= nz; j++) acc[j] = acc[j - 1] + STEP * rate((j - 0.5) * STEP);
   const accAt = (zg: number) => { const f = Math.min(nz - 1e-6, Math.max(0, (zg - gz0) / STEP)), j = Math.floor(f); return acc[j] + (acc[j + 1] - acc[j]) * (f - j); };
   const sized = opts.size && opts.size > 0;
+  const { front, nx, ny } = standOf(goose);
+  let turn = front + Math.PI / 2 + ((opts.turn ?? 0) * Math.PI) / 180;
+  let gcx = t.gcx, gcy = t.gcy;
+  // With leg holes, a model with two legs of its own has them lined up with the goose's: sized by how far apart they
+  // are, turned so they lie the same way, moved so each stands round one, and stood so its inside starts under the belly
+  const gl = legs && opts.legAlign !== false ? gooseLegCentres(legs) : null;
+  const ml = gl ? modelLegs(t.garment, gz0, gh) : null;
+  let aligned = false, sAlign = NaN;
+  if (gl && ml) {
+    const dm = Math.hypot(ml.b[0] - ml.a[0], ml.b[1] - ml.a[1]), dg = Math.hypot(gl[1][0] - gl[0][0], gl[1][1] - gl[0][1]);
+    if (dm > 1e-3) {
+      aligned = true;
+      sAlign = Math.min(4, Math.max(0.2, dg / dm));
+      // the turn that lays the model's leg line on the goose's, the nearer of the two ways round to facing its front
+      const want = Math.atan2(gl[1][1] - gl[0][1], gl[1][0] - gl[0][0]) - Math.atan2(ml.b[1] - ml.a[1], ml.b[0] - ml.a[0]);
+      turn = want + Math.PI * Math.round((turn - want) / Math.PI);
+    }
+  } else if (legs && opts.legAlign !== false) notes.push(ml === null && gl ? 'the model has no legs of its own to line up with the goose\'s: it stands by its height range' : 'the goose\'s legs could not be told apart: the model stands by its height range');
   // a model with straps is sized by its body: where the straps start lands where the goose's body narrows into the neck
-  const shoulder = straps ? shoulderOf(goose) : NaN;
-  const s = sized ? opts.size! : Math.min(1.5, Math.max(0.05, straps && shoulder > zBot + 5 ? (shoulder - zBot) / accAt(straps.bodyTop) : ((opts.top ?? 124) - zBot) / acc[nz]));
+  const shoulder = straps && !aligned ? shoulderOf(goose) : NaN;
+  const s = sized ? opts.size! : aligned ? sAlign : Math.min(1.5, Math.max(0.05, straps && shoulder > zBot + 5 ? (shoulder - zBot) / accAt(straps.bodyTop) : ((opts.top ?? 124) - zBot) / acc[nz]));
+  if (aligned) zBot = floorTop - s * accAt(ml!.inside);
+  else if (lowered) notes.push(lowered);
   const Zof = (zg: number) => zBot + s * accAt(zg);
   const zTop = Zof(gz0 + gh);
   // its axis through the neck, its front (-y) to the goose's front
-  const { front, nx, ny } = standOf(goose);
   const fx = Math.cos(front), fy = Math.sin(front);
-  const px = nx - (opts.back ?? 0) * fx - (opts.left ?? 0) * fy, py = ny - (opts.back ?? 0) * fy + (opts.left ?? 0) * fx;
-  const turn = front + Math.PI / 2 + ((opts.turn ?? 0) * Math.PI) / 180;
-  return { garment: t.garment, bb, gcx, gcy, gz0, gh, s, zBot, zTop, Zof, front, px, py, turn, squeeze: acc[nz] / gh, legs, floorTop, floorT, straps, strapsFrom: straps ? Zof(straps.bodyTop) : NaN, sizedByStraps: !!straps && !sized && shoulder > zBot + 5 };
+  let ax = nx, ay = ny;
+  if (aligned) {
+    // The fit works radially about the model's own axis, which must be inside it: so the axis is not the neck's here but
+    // the middle of the model where it lands with its legs round the goose's (the legs stand well behind the neck)
+    const gm = [(gl![0][0] + gl![1][0]) / 2, (gl![0][1] + gl![1][1]) / 2], mm = [(ml!.a[0] + ml!.b[0]) / 2, (ml!.a[1] + ml!.b[1]) / 2];
+    const c = Math.cos(turn) * s, sn = Math.sin(turn) * s, d = [t.gcx - mm[0], t.gcy - mm[1]];
+    ax = gm[0] + c * d[0] - sn * d[1]; ay = gm[1] + sn * d[0] + c * d[1];
+    notes.push(`lined its legs up with the goose's: size ×${s.toFixed(2)}${sized ? ' (as typed)' : ''}, its inside starting under the belly at z=${floorTop.toFixed(1)}`);
+  }
+  const px = ax - (opts.back ?? 0) * fx - (opts.left ?? 0) * fy, py = ay - (opts.back ?? 0) * fy + (opts.left ?? 0) * fx;
+  return { garment: t.garment, bb, gcx, gcy, gz0, gh, s, zBot, zTop, Zof, front, px, py, turn, squeeze: acc[nz] / gh, legs, legsAligned: aligned, floorTop, floorT, straps, strapsFrom: straps ? Zof(straps.bodyTop) : NaN, sizedByStraps: !!straps && !sized && !aligned && shoulder > zBot + 5 };
 }
 
 /** A handle as the fit uses it: absolute angle, and the fabric's radius there. */
@@ -515,11 +589,11 @@ function naturalGrabWork(garment: ManifoldT, goose: ManifoldT, opts: NaturalOpti
 }
 
 /** An affine preview of where the fit puts the model: column-major 4x4 matrix in the goose's frame (a squeezed plain band is spread over the whole height). */
-function naturalFrameWork(garment: ManifoldT, goose: ManifoldT, opts: NaturalOptions = {}): { matrix: number[]; size: number; span: [number, number]; axis: [number, number]; front: number } {
+function naturalFrameWork(garment: ManifoldT, goose: ManifoldT, opts: NaturalOptions = {}): { matrix: number[]; size: number; span: [number, number]; axis: [number, number]; front: number; legsAligned: boolean } {
   const p = placement(garment, goose, opts, []);
   const c = Math.cos(p.turn) * p.s, sn = Math.sin(p.turn) * p.s, h = p.s * p.squeeze;
   // M = T(px, py, zBot) · S(s, s, h) · Rz(turn) · T(-gcx, -gcy, -gz0)
-  return { matrix: [c, sn, 0, 0, -sn, c, 0, 0, 0, 0, h, 0, p.px - (c * p.gcx - sn * p.gcy), p.py - (sn * p.gcx + c * p.gcy), p.zBot - h * p.gz0, 1], size: p.s, span: [p.zBot, p.zTop], axis: [p.px, p.py], front: p.front };
+  return { matrix: [c, sn, 0, 0, -sn, c, 0, 0, 0, 0, h, 0, p.px - (c * p.gcx - sn * p.gcy), p.py - (sn * p.gcx + c * p.gcy), p.zBot - h * p.gz0, 1], size: p.s, span: [p.zBot, p.zTop], axis: [p.px, p.py], front: p.front, legsAligned: p.legsAligned };
 }
 
 /**
@@ -668,17 +742,22 @@ async function naturalFitWork(garment: ManifoldT, goose: ManifoldT, opts: Natura
   // With leg holes, a model with leg tubes of its own (shorts) has nothing but the legs inside it under the belly: those
   // rows are eased out only where a leg would come through a tube, not to the shape of the body above, which would
   // smear the tubes outward. (A plain hem is eased with the wall above it, so it stands straight down past the floor.)
-  const tubes = !!place.legs && [0.1, 0.3, 0.5, 0.7, 0.9].some((f) => {
+  const tubes = !!place.legs && place.legsAligned || !!place.legs && [0.1, 0.3, 0.5, 0.7, 0.9].some((f) => {
     const polys = garment.slice(Zinv(zBot + f * (place.floorTop - zBot))).toPolygons() as [number, number][][];
     const outs = outlinesOf(polys), holes = polys.filter((l) => loopArea(l) < 0);
     return outs.filter((o) => holes.some((h) => -loopArea(h) > 0.2 * o.area && insideLoops([o.loop], h[0][0], h[0][1]))).length >= 2;
   });
-  if (tubes) {
-    const soft = smoothProfile(bodyEnvelope(inRange, 2, dz), 2), legSeat = offsetProfile(maxProfile(soft, inRange), clearance);
-    const under = (p: BodyProfile): BodyProfile => ({ ...p, r: p.r.map((row, k) => (p.z[k] < place.floorTop ? Float32Array.from(legSeat.r[k], (v) => Math.max(v, 0.3)) : row)) });
-    seat = under(seat);
-    plainSeat = under(plainSeat);
+  // A split outfit with straps (and one with leg holes, which is always split) need not drop on over the head, so its
+  // straps' rows are carved to the body as it is there: the straps and the top of the bib can then lie on the shoulders,
+  // the neck and the back instead of standing off the shape that drops on, which takes in the head and beak above them
+  const strapsForm = !!place.straps && !opts.formFit && (!!place.legs || (opts.split ?? 'none') !== 'none');
+  if (tubes || strapsForm) {
+    const soft = smoothProfile(bodyEnvelope(inRange, 2, dz), 2), bodySeat = offsetProfile(maxProfile(soft, inRange), clearance);
+    const asBody = (p: BodyProfile): BodyProfile => ({ ...p, r: p.r.map((row, k) => ((tubes && p.z[k] < place.floorTop) || (strapsForm && p.z[k] > place.strapsFrom) ? Float32Array.from(bodySeat.r[k], (v) => Math.max(v, 0.3)) : row)) });
+    seat = asBody(seat);
+    plainSeat = asBody(plainSeat);
   }
+  if (place.straps && !strapsForm && !opts.formFit) notes.push('the straps stand off the neck so the outfit can go on over the head: split it to lay them on the body');
   // a wider neck: the top of the seat grows all round by the gap, and opens out to the spread at the very top
   const gap = Math.max(0, opts.collarGap ?? 0), spread = Math.max(0, opts.neckSpread ?? 0), neckH = Math.max(1, opts.neckSpreadHeight ?? 15);
   if (gap > 0 || spread > 0) {
@@ -979,7 +1058,7 @@ async function naturalFitWork(garment: ManifoldT, goose: ManifoldT, opts: Natura
     const holes = new CrossSection(loops, 'Positive').offset(clearance, 'Round', 2, 32);
     const centres = holes.decompose().map((h) => { const b = h.bounds(); return [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2] as [number, number]; });
     legCut = Manifold.extrude(holes, top + 1.5 - (zBot - 5)).translate([0, 0, zBot - 5]);
-    legs = { centres, floor: top };
+    legs = { centres, floor: top, aligned: place.legsAligned };
     // places under the belly, 2 mm apart, away from the legs: what a bottom of the model's own would cover
     const belly = goose.slice(place.legs.clear + 1).subtract(goose.slice(place.legs.clear).offset(2, 'Round', 2, 16));
     const spots: [number, number][] = [], bellyLoops = belly.toPolygons() as [number, number][][], bb2 = belly.bounds();
@@ -996,7 +1075,7 @@ async function naturalFitWork(garment: ManifoldT, goose: ManifoldT, opts: Natura
     };
     // a bottom of its own as thick as half the floor at least (a film left inside a hem is not one), or leg tubes
     const samples = Array.from({ length: 8 }, (_, n) => at(zBot + 0.1 + ((n + 0.5) / 8) * (top - zBot - 0.2)));
-    const own = tubes || samples.filter((m) => m.closed).length >= 4 || samples.some((m) => m.rings >= 2);
+    const own = place.legsAligned || tubes || samples.filter((m) => m.closed).length >= 4 || samples.some((m) => m.rings >= 2);
     if (own) notes.push(`leg holes: kept the model's own bottom, the ${centres.length} legs carved through it`);
     else {
       const lo = at(under + 0.05).round ?? at(under + 0.3).round, hi = at(top - 0.05).round;
