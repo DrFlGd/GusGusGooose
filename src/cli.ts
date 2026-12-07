@@ -7,8 +7,8 @@
 //   node src/cli.ts shirt [--hem 46] [--neck 108] [--thickness 1.6] [--clearance 0.4] [--collar tilt|drop] [--collar-gap 1]
 //                         [--neckline v|scoop|crew --neckline-depth 14 --neckline-width 45] [--collar-height 0] [--fabric plain|ribbed|puffer --fabric-depth 0.4 --fabric-pitch 48]
 //                         [--buttons 0 --button-dia 3 --placket] [--hem-band 0] [--stripes 0] [--out shirt.stl]
-//   node src/cli.ts natural --garment hoodie.3mf [--size 0.9] [--bottom 40 --top 124] [--turn 0] [--back 0 --left 0] [--max-push 4] [--draw-in 25 --draw-where front|all --draw-ease 1] [--min-wall 1.2] [--clearance 0.4] [--plain from,to,factor] [--band 10,60] [--crop left,right,front,back] [--shift 2,-1] [--smooth-model 3] [--collar tilt|drop|back] [--collar-gap 3] [--neck-spread 4,20] [--neck-height 20] [--form-fit] [--split sides|front-back] [--split-move 6 --split-turn 10 --split-lean 12 --split-pads --split-sites "u,v;u,v"] [--handles "angle,height,size,up,around,keep;…"] [--blur 5] [--out hoodie.natural.stl]
-//   node src/cli.ts wrap --garment sweater.3mf [--mode auto|shell|solid] [--keep-top 30] [--floor auto|0] [--turn 15] [--shift 2,-1] [--band 10,60] [--crop left,right,front,back] [--liner 1.2] [--smooth-model 3] [--no-repair --voxel 0.6] [--neck-spread 4 --neck-spread-height 15] [--axis-to-neck 1] [--split sides|front-back --form-fit --split-magnets 3 --split-magnet-dia 3 --split-magnet-thick 1 --split-move 0 --split-turn 0 --split-lean 0 --split-pads --split-sites "u,v;u,v"] [--hem 46 --neck 108 ...] [--out sweater.fitted.stl]
+//   node src/cli.ts natural --garment hoodie.3mf [--size 0.9] [--bottom 40 --top 124] [--turn 0] [--back 0 --left 0] [--max-push 4] [--draw-in 25 --draw-where front|all --draw-ease 1] [--min-wall 1.2] [--clearance 0.4] [--plain from,to,factor] [--band 10,60] [--crop left,right,front,back] [--shift 2,-1] [--smooth-model 3] [--collar tilt|drop|back] [--collar-gap 3] [--neck-spread 4,20] [--neck-height 20] [--form-fit] [--split sides|front-back] [--split-move 6 --split-turn 10 --split-lean 12 --split-pads --split-sites "u,v;u,v" --no-split-dome] [--handles "angle,height,size,up,around,keep;…"] [--blur 5] [--out hoodie.natural.stl]
+//   node src/cli.ts wrap --garment sweater.3mf [--mode auto|shell|solid] [--keep-top 30] [--floor auto|0] [--turn 15] [--shift 2,-1] [--band 10,60] [--crop left,right,front,back] [--liner 1.2] [--smooth-model 3] [--no-repair --voxel 0.6] [--neck-spread 4 --neck-spread-height 15] [--axis-to-neck 1] [--split sides|front-back --form-fit --split-magnets 3 --split-magnet-dia 3 --split-magnet-thick 1 --split-move 0 --split-turn 0 --split-lean 0 --split-pads --split-sites "u,v;u,v" --no-split-dome] [--hem 46 --neck 108 ...] [--out sweater.fitted.stl]
 //
 // `detect` finds the magnet voids in the goose and writes the fit profile.
 // `fit` uses that profile to carve and pocket an accessory.
@@ -63,7 +63,7 @@ async function detect() {
 async function fit() {
   const accessoryPath = arg('accessory');
   const point = arg('point');
-  if (!accessoryPath || !point) throw new Error('usage: fit --accessory file.stl --point head [--sink 2] [--spin 0] [--tilt-x 0] [--tilt-y 0] [--dx 0] [--dy 0] [--magnet-dia 6] [--magnet-thick 3] [--pocket-radial 0] [--pocket-axial 0.1] [--ribs 3 --rib-crush 0.15] [--no-pocket] [--out fitted.stl]');
+  if (!accessoryPath || !point) throw new Error('usage: fit --accessory file.stl --point head [--sink 2] [--spin 0] [--tilt-x 0] [--tilt-y 0] [--dx 0] [--dy 0] [--magnet-dia 6] [--magnet-thick 3] [--pocket-radial 0] [--pocket-axial 0.1] [--ribs 3 --rib-crush 0.15] [--no-dome] [--dome-angle 45] [--no-pocket] [--out fitted.stl]');
   const num = (name: string) => (arg(name) === undefined ? undefined : Number(arg(name)));
   const profile: FitProfile = JSON.parse(readFileSync(arg('profile', PROFILE)!, 'utf8'));
   const goose = await toManifold(readStl(arg('goose', GOOSE)!));
@@ -82,11 +82,14 @@ async function fit() {
       none: process.argv.includes('--no-pocket'),
       ribs: num('ribs'),
       ribCrush: num('rib-crush'),
+      dome: !process.argv.includes('--no-dome'),
+      domeAngle: num('dome-angle'),
     },
   });
   const out = arg('out', accessoryPath.replace(/\.stl$/i, '') + `.${point}.fitted.stl`)!;
   writeStl(out, result.mesh);
   console.log(`fitted ${accessoryPath} at ${point}: volume ${result.volumeBefore.toFixed(0)} → ${result.volumeAfter.toFixed(0)} mm³, ${result.bodies} body`);
+  if (result.roof) console.log(`  pocket roof: ${result.roof.height ? `${result.roof.height.toFixed(1)} mm${result.roof.full ? ', to its point' : `, cut flat leaving a ${result.roof.flat.toFixed(1)} mm flat top (the part is thin behind the magnet)`}` : 'flat (no room for a point)'}`);
   for (const w of result.warnings) console.log(`  warning: ${w}`);
   console.log(`written to ${out}`);
 }
@@ -97,7 +100,7 @@ async function hole() {
   const name = arg('name');
   const dia = arg('magnet-dia'), thick = arg('magnet-thick');
   if (!at || at.length !== 3 || !name || !dia || !thick) {
-    throw new Error('usage: hole --model goose/goose.stl --at x,y,z --name head --magnet-dia 6 --magnet-thick 3 [--embedded] [--skin 1] [--pocket-radial 0] [--pocket-axial 0.1] [--axis x,y,z] [--profile goose/profile.json] [--out model.holed.stl]');
+    throw new Error('usage: hole --model goose/goose.stl --at x,y,z --name head --magnet-dia 6 --magnet-thick 3 [--embedded] [--skin 1] [--no-dome] [--pocket-radial 0] [--pocket-axial 0.1] [--axis x,y,z] [--profile goose/profile.json] [--out model.holed.stl]');
   }
   const profilePath = arg('profile', PROFILE)!;
   const mesh = readStl(modelPath);
@@ -112,6 +115,7 @@ async function hole() {
     axialClearance: arg('pocket-axial') ? Number(arg('pocket-axial')) : undefined,
     mode: embedded ? 'embedded' : 'open',
     skin: arg('skin') ? Number(arg('skin')) : undefined,
+    dome: !process.argv.includes('--no-dome'),
   });
   const out = arg('out', modelPath.replace(/\.stl$/i, '') + '.holed.stl')!;
   writeStl(out, fromManifold(result.model));
@@ -121,6 +125,7 @@ async function hole() {
   const f = (n: number) => n.toFixed(2);
   console.log(`${result.point.mode} hole "${name}" at (${result.point.center.map(f).join(', ')}) axis (${result.point.axis.map(f).join(', ')}), ${f(result.point.diameter)} dia x ${f(result.point.depth)} deep`);
   if (result.pauseZ !== undefined) console.log(`  pause the print at Z = ${f(result.pauseZ)} mm to insert the magnet`);
+  if (result.roof) console.log(`  roof: ${result.roof.height ? `pointed, ${f(result.roof.height)} mm${result.roof.full ? '' : ' (cut flat, the model being thin there)'}` : 'flat (the hole does not face down, or no room)'}`);
   console.log(`model written to ${out}, point added to ${profilePath}`);
 }
 
@@ -138,7 +143,7 @@ function garmentArgs(): Partial<GarmentOptions> {
     formFit: flag('form-fit'), split: arg('split') as GarmentOptions['split'], splitMagnets: num('split-magnets'),
     splitMagnetDiameter: num('split-magnet-dia'), splitMagnetThickness: num('split-magnet-thick'),
     splitMove: num('split-move'), splitTurn: num('split-turn'), splitLean: num('split-lean'),
-    splitPads: process.argv.includes('--split-pads'), splitSites: arg('split-sites')?.split(';').map((p) => p.split(',').map(Number) as [number, number]),
+    splitPads: process.argv.includes('--split-pads'), splitSites: arg('split-sites')?.split(';').map((p) => p.split(',').map(Number) as [number, number]), splitDome: !process.argv.includes('--no-split-dome'),
   };
   for (const k of Object.keys(o) as (keyof GarmentOptions)[]) if (o[k] === undefined) delete o[k];
   return o;
@@ -211,7 +216,7 @@ async function natural() {
     collarGap: num('collar-gap'), neckSpread: arg('neck-spread') ? Number(arg('neck-spread')!.split(',')[0]) : undefined, neckSpreadHeight: arg('neck-spread')?.split(',')[1] ? Number(arg('neck-spread')!.split(',')[1]) : num('neck-height'), formFit: process.argv.includes('--form-fit'),
     splitMagnets: num('split-magnets'), splitMagnetDiameter: num('split-magnet-dia'), splitMagnetThickness: num('split-magnet-thick'),
     splitMove: num('split-move'), splitTurn: num('split-turn'), splitLean: num('split-lean'),
-    splitPads: process.argv.includes('--split-pads'), splitSites: arg('split-sites')?.split(';').map((p) => p.split(',').map(Number) as [number, number]),
+    splitPads: process.argv.includes('--split-pads'), splitSites: arg('split-sites')?.split(';').map((p) => p.split(',').map(Number) as [number, number]), splitDome: !process.argv.includes('--no-split-dome'),
     // --handles angle,height,size,up,around,keep;… (angle in degrees from the front, 180 = the back; keep is 1 or 0)
     handles: arg('handles')?.split(';').map((h) => h.split(',').map(Number)).map(([angle, z, size, up, around, keep]) => ({ angle, z, size, up: up || 0, around: around || 0, keep: !!keep })),
   });

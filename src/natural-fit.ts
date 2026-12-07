@@ -97,6 +97,8 @@ export interface NaturalOptions {
   /** pads outside a wall too thin for a magnet, and the magnets placed by hand as [u, v] on the cut; see GarmentOptions */
   splitPads?: boolean;
   splitSites?: [number, number][];
+  /** pointed roofs on the magnet pockets' far ends (default on); see GarmentOptions */
+  splitDome?: boolean;
   /** the model's material runs (from loadModel), carried through into result.faceMaterial */
   tags?: { firstID: number; count: number; fallback?: number };
   /** patches of the fabric grabbed by hand: slid along the body, or kept in their own shape while the fabric round them takes the stretch */
@@ -789,7 +791,7 @@ async function naturalFitWork(garment: ManifoldT, goose: ManifoldT, opts: Natura
   let parts: ManifoldT[] | undefined, splitPlane: SplitPlane | undefined;
   const recut: CutKit = { whole: solid, frame: { centre: [px, py], front, shear: { sx: 0, sy: 0, z0: zBot } }, hem: zBot, neck: zTop };
   if (opts.split && opts.split !== 'none') {
-    const o: GarmentOptions = { ...DEFAULT_GARMENT, hem: zBot, neck: zTop, split: opts.split, splitMagnets: opts.splitMagnets ?? 3, splitMagnetDiameter: opts.splitMagnetDiameter ?? 3, splitMagnetThickness: opts.splitMagnetThickness ?? 1, splitMove: opts.splitMove, splitTurn: opts.splitTurn, splitLean: opts.splitLean, splitPads: opts.splitPads, splitSites: opts.splitSites };
+    const o: GarmentOptions = { ...DEFAULT_GARMENT, hem: zBot, neck: zTop, split: opts.split, splitMagnets: opts.splitMagnets ?? 3, splitMagnetDiameter: opts.splitMagnetDiameter ?? 3, splitMagnetThickness: opts.splitMagnetThickness ?? 1, splitMove: opts.splitMove, splitTurn: opts.splitTurn, splitLean: opts.splitLean, splitPads: opts.splitPads, splitSites: opts.splitSites, splitDome: opts.splitDome };
     const cutting = await splitGarment(solid, recut.frame, o, notes);
     ({ solid, parts, plane: splitPlane } = cutting);
     Object.assign(recut, { cut: cutting.cut, section: cutting.section, sites: cutting.sites });

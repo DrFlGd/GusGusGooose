@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { readStl } from '../src/stl-node.ts';
 import { expandRuns } from '../src/goose-colors.ts';
-import { frameAt, fromManifold, manifold, toManifoldTagged } from '../src/fit.ts';
+import { DOME, frameAt, fromManifold, manifold, roofHeight, roofSolid, toManifoldTagged, upInPocket } from '../src/fit.ts';
 import { BEAR_MATERIALS, BLACK, BROWN, buildBearSlots, paintBear, PAW_SEAT } from '../src/bear.ts';
 import { characterKeyDown, characterPaint, layoutCharacter, rayHit, wholeFaceCodes } from '../src/desk-character.ts';
 import { DEFAULT_SLOTS, sweep, type SlotOptions, type V3 } from '../src/slots.ts';
@@ -110,9 +110,39 @@ test('the paws: open 8 x 4 mm pockets underneath, at least 1.2 mm of plastic rou
     assert.ok(p.axis[2] < -0.9, `${name} faces down`);
     const frame = frameAt(p.center, p.axis) as any;
     const r = p.diameter / 2;
-    // the walls: everything within 1.2 mm of the pocket, past its first half millimetre, is plastic
-    const pocket = Manifold.cylinder(p.depth, r, r, 64).translate([0, 0, -p.depth]).transform(frame);
-    const shell = Manifold.cylinder(p.depth + 1.2 - 0.5, r + 1.2, r + 1.2, 64).translate([0, 0, -(p.depth + 1.2)]).transform(frame);
+    const inward = frameAt(p.center, p.axis.map((v: number) => -v) as V3), up = upInPocket(inward)!;
+    assert.ok(up, `${name}: its end is a ceiling as the bear prints`);
+    // the pointed roof past the pocket's end: as the bear prints standing, no ceiling there is flatter than 45 degrees
+    // but the small flat top of a roof cut short (the paw being thin over it)
+    const full = roofHeight({ radius: r }, DOME.angle, up);
+    const m = fromManifold(solid);
+    let ceilings = 0, flat = 0, top = 0;
+    for (let t = 0; t < m.triangles.length; t += 3) {
+      const [a, b, c] = [0, 1, 2].map((k) => Array.from(m.positions.subarray(m.triangles[t + k] * 3, m.triangles[t + k] * 3 + 3)) as V3);
+      const g = [0, 1, 2].map((k) => (a[k] + b[k] + c[k]) / 3 - p.center[k]);
+      const depth = -(g[0] * p.axis[0] + g[1] * p.axis[1] + g[2] * p.axis[2]);
+      const radial = Math.hypot(...[0, 1, 2].map((k) => g[k] + depth * p.axis[k]));
+      if (depth < p.depth + 0.05 || depth > p.depth + full + 0.05 || radial > r - 0.05) continue;
+      const e1 = [0, 1, 2].map((k) => b[k] - a[k]), e2 = [0, 1, 2].map((k) => c[k] - a[k]);
+      const n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]], l = Math.hypot(...n);
+      // (the roof's faces look back down the pocket; the paw's own outside past it does not)
+      if (l < 1e-9 || (n[0] * p.axis[0] + n[1] * p.axis[1] + n[2] * p.axis[2]) / l < 0.3) continue;
+      ceilings++;
+      // (a roof that comes to its point is long triangles from its foot to the point: the top is where their corners reach)
+      for (const q of [a, b, c]) top = Math.max(top, -[0, 1, 2].reduce((d, k) => d + (q[k] - p.center[k]) * p.axis[k], 0) - p.depth);
+      if (n[2] / l < -Math.SQRT1_2 - 0.01) flat += l / 2;
+    }
+    assert.ok(ceilings > 10 && top > full * 0.5, `${name}: ${ceilings} faces in the roof, ${top.toFixed(1)} of its ${full.toFixed(1)} mm`);
+    const cutAt = r * (1 - top / full);
+    assert.ok(flat < Math.PI * cutAt * cutAt + 0.3 && cutAt < r / 4, `${name}: ${flat.toFixed(2)} mm² of flat ceiling, its top ${(2 * cutAt).toFixed(2)} mm across (${top.toFixed(2)} of ${full.toFixed(2)} mm)`);
+    // the walls: everything within 1.2 mm of the pocket, past its first half millimetre, is plastic, and over the roof
+    const roof = roofSolid(Manifold, { radius: r }, DOME.angle, Math.min(1, (top + 0.05) / full), up);
+    const pocket = Manifold.cylinder(p.depth, r, r, 64).translate([0, 0, -p.depth]).transform(frame).add(roof.translate([0, 0, p.depth]).transform(inward as any));
+    // (over the roof: it moved 1.15 mm straight up and every way half-way between up and level)
+    const e1 = [up[1], -up[0], 0].map((v) => v / Math.hypot(up[0], up[1])) as V3, e2: V3 = [up[1] * e1[2] - up[2] * e1[1], up[2] * e1[0] - up[0] * e1[2], up[0] * e1[1] - up[1] * e1[0]];
+    const moves = [up.map((v) => v * 1.15) as V3, ...Array.from({ length: 8 }, (_, k) => [0, 1, 2].map((i) => 1.15 * Math.SQRT1_2 * (Math.cos(k * Math.PI / 4) * e1[i] + Math.sin(k * Math.PI / 4) * e2[i] + up[i])) as V3)];
+    const shell = Manifold.cylinder(p.depth + 1.2 - 0.5, r + 1.2, r + 1.2, 64).translate([0, 0, -(p.depth + 1.2)]).transform(frame)
+      .add(Manifold.hull([roof, ...moves.map((d) => roof.translate(d))]).translate([0, 0, p.depth]).transform(inward as any));
     const thin = shell.subtract(pocket).subtract(solid).volume();
     assert.ok(thin < 0.05, `${name}: ${thin.toFixed(2)} mm³ of the walls missing`);
     // the pocket is empty, and a magnet comes up into it from 15 mm below without touching the bear

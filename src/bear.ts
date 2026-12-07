@@ -15,7 +15,7 @@ import type { IndexedMesh } from './stl.ts';
 import type { Material } from './threemf-write.ts';
 import type { MagnetVoid } from './voids.ts';
 import type { FitProfile } from './fit.ts';
-import { DEFAULT_PROFILE, frameAt, fromManifoldTagged, manifold, toManifoldTagged } from './fit.ts';
+import { DEFAULT_PROFILE, DOME, fitRoof, frameAt, fromManifoldTagged, manifold, roofHeight, roofSolid, toManifoldTagged, upInPocket } from './fit.ts';
 import { DEFAULT_SLOTS, outerFace, seatSolid, type SlotOptions, type V3 } from './slots.ts';
 import { add, buildCharacterSlots, cropMesh, cross, faceData, modeFilter, patchNormal, placeSeat, rayHit, SEAT_SKIN, seatFromPoint, smoothBorders, unit, watershed, type ChannelPlan, type CharacterSlotsBuild } from './desk-character.ts';
 
@@ -132,10 +132,24 @@ export function bearSeats(mesh: IndexedMesh): Record<string, MagnetVoid> {
   return { head, ...paws };
 }
 
-/** The cutter for an open pocket: the seat, and on out through the surface round its mouth. */
-function openPocket(M: Awaited<ReturnType<typeof manifold>>['Manifold'], p: MagnetVoid, reach = 10): ManifoldT {
-  return M.cylinder(p.depth + reach, p.diameter / 2, p.diameter / 2, 64, false).translate([0, 0, -p.depth]).transform(frameAt(p.center, p.axis) as any);
+/**
+ * The cutter for an open pocket: the seat, and on out through the surface round its mouth. With `roof` (the default)
+ * its end comes to a point (see `DOME` in fit.ts), as tall as the paw allows with `PAW_WALL` of plastic over it: the
+ * paws print standing, so the pocket's end is a ceiling, and a flat one would want support inside the pocket.
+ */
+function openPocket(M: Awaited<ReturnType<typeof manifold>>['Manifold'], p: MagnetVoid, solid: ManifoldT, roof = true, reach = 10): { cutter: ManifoldT; roof: number; full: boolean } {
+  const r = p.diameter / 2;
+  let cutter = M.cylinder(p.depth + reach, r, r, 64, false).translate([0, 0, -p.depth]).transform(frameAt(p.center, p.axis) as any);
+  if (!roof) return { cutter, roof: 0, full: false };
+  // the bear prints standing, so the roof points straight up (the pockets lean about 20 degrees off it)
+  const inward = frameAt(p.center, [-p.axis[0], -p.axis[1], -p.axis[2]]), up = upInPocket(inward);
+  if (!up) return { cutter, roof: 0, full: false };
+  const frac = fitRoof(M, solid, inward, p.depth, { radius: r }, DOME.angle, PAW_WALL, up);
+  if (frac > 0) cutter = cutter.add(roofSolid(M, { radius: r }, DOME.angle, frac, up).translate([0, 0, p.depth]).transform(inward as any));
+  return { cutter, roof: frac * roofHeight({ radius: r }, DOME.angle, up), full: frac >= 0.999 };
 }
+/** The plastic kept round and over a paw's pocket, mm (the scan that placed them kept this much). */
+const PAW_WALL = 1.2;
 
 // ---------- the body ----------
 
@@ -154,7 +168,7 @@ export interface BearBody {
  * From the painted source model: trims the bottom flat (z = 0 afterwards; the
  * cut is brown), places the seats and cuts them.
  */
-export async function buildBearBody(source: IndexedMesh, paint: Uint8Array, log = (s: string) => console.log(s)): Promise<BearBody> {
+export async function buildBearBody(source: IndexedMesh, paint: Uint8Array, log = (s: string) => console.log(s), options: { roof?: boolean } = {}): Promise<BearBody> {
   const { Manifold } = await manifold();
   const firstID = Manifold.reserveIDs(BEAR_MATERIALS.length);
   const tagged = await toManifoldTagged(source, paint, firstID);
@@ -168,8 +182,9 @@ export async function buildBearBody(source: IndexedMesh, paint: Uint8Array, log 
     const f = (v: readonly number[]) => v.map((x) => x.toFixed(1)).join(', ');
     const where = `${name.padEnd(9)} ${p.mode === 'open' ? 'open pocket' : 'seat'} ${p.diameter} x ${p.depth} mm, face at (${f(p.faceCenter!)}), axis (${p.axis.map((x) => x.toFixed(3)).join(', ')})`;
     if (p.mode === 'open') {
-      voids.push(openPocket(Manifold, p));
-      log(`  ${where}`);
+      const { cutter, roof, full } = openPocket(Manifold, p, solid, options.roof !== false);
+      voids.push(cutter);
+      log(`  ${where}${roof ? `, pointed roof ${roof.toFixed(1)} mm${full ? ' to its point' : ', cut short'}` : ''}`);
     } else {
       const seat = seatFromPoint(name, p);
       voids.push(seatSolid(Manifold, seat, 0, outerFace(seat, p.axis)));

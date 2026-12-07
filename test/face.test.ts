@@ -69,6 +69,7 @@ for (const [name, make, pl] of [
     const at = (d: number): V3 => [pt.center[0] + a[0] * d, pt.center[1] + a[1] * d, pt.center[2] + a[2] * d];
     const probe = (p: V3, r0: number) => r.solid.intersect(Manifold.sphere(r0, 16).translate(p)).volume();
     assert.ok(probe(at(2.5), 1.5) < 0.01, 'the pocket is not open');
-    assert.ok(probe(at(4.2 + 0.2 + 0.1 + 0.7), 0.4) > 0.1, 'no floor under the pocket');
+    // past the floor (and past the pointed roof on it, when there is one) there is plastic
+    assert.ok(probe(at(4.2 + 0.2 + 0.1 + (r.roof?.height ?? 0) + 0.7), 0.4) > 0.1, 'no floor under the pocket');
   });
 }

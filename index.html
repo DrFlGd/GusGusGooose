@@ -280,6 +280,9 @@
             <label class="check"><input type="checkbox" id="pocket-ribs" /> Crush ribs on the pocket wall</label>
             <div class="field"><span>Ribs</span><span class="val"><input type="number" id="pocket-rib-count" step="1" min="1" max="12" value="3" /><span class="unit">×, crush</span><input type="number" id="pocket-rib-crush" step="0.05" min="0.05" max="0.5" value="0.15" /><span class="unit">mm</span></span></div>
             <p class="small muted">Ribs are round ridges down the wall, tapered at the mouth, whose tips sit this far inside the magnet; they squash as it goes in, so the pocket can be loose and still grip. On a box pocket one rib per side.</p>
+            <label class="check"><input type="checkbox" id="pocket-dome" checked /> Pointed roof, so the pocket prints facing down without supports</label>
+            <div class="field"><span>Roof slope</span><span class="val"><input type="number" id="pocket-dome-angle" min="30" max="70" step="5" value="45" /><span class="unit">° off flat</span></span></div>
+            <p class="small muted">The pocket's far end comes to a point instead of being a flat ceiling the width of the magnet. The magnet still stops where the flat end was. Where the part is too thin behind the magnet, the point is cut flat lower down, keeping 0.8 mm of plastic over it.</p>
             <label class="check"><input type="checkbox" id="pocket-none" /> No pocket</label>
             <div class="slider">
               <div class="slider-head"><span>Surface clearance</span><span class="val"><input type="number" id="clearance-num" step="0.05" min="0" max="0.6" /><span class="unit">mm</span></span></div>
@@ -485,6 +488,7 @@
               <div class="field"><span>Magnets per seam, up to</span><span class="val"><input type="number" id="cloth-split-magnets" step="1" min="0" value="3" /></span></div>
               <div class="field"><span>Discs</span><span class="val"><input type="number" id="cloth-split-magnet-dia" min="1" step="0.5" value="3" /><span class="unit">×</span><input type="number" id="cloth-split-magnet-thick" min="0.5" step="0.5" value="1" /><span class="unit">mm</span></span></div>
               <label class="check"><input type="checkbox" id="cloth-split-pads" /> Add a round pad outside the wall where it is too thin for a magnet</label>
+              <label class="check" title="Each pocket's far end comes to a point, so a half printed lying on its cut face needs no support in it. Where the wall is too thin behind the magnet, the point is cut lower or left flat."><input type="checkbox" id="cloth-split-dome" checked /> Pointed pocket roofs, for printing the halves on their cut faces without supports</label>
               <div class="field"><span>Magnets by hand</span><span class="val"><button type="button" id="cloth-split-view" disabled title="Make or fit the garment first">Show the cut flat</button></span></div>
               <input type="hidden" id="cloth-split-sites" value="" />
               <h3 class="sub">Where the cut goes</h3>
@@ -626,6 +630,7 @@
               <option value="embedded">Embedded (pause print)</option>
             </select>
           </div>
+          <label class="check" id="hole-dome-row" title="The hole's far end comes to a point, so a hole on a face that prints facing down needs no support inside. A hole on a top face has no ceiling and stays flat; an embedded one has the magnet in it when its roof prints."><input type="checkbox" id="hole-dome" checked /> Pointed roof, so it prints facing down without supports</label>
           <div class="field hidden" id="skin-row"><span>Skin over the magnet</span><span class="val"><input type="number" id="hole-skin" min="0" step="0.1" value="1" /><span class="unit">mm</span></span></div>
           <div class="actions">
             <button id="cut-hole" class="primary" disabled>Cut hole</button>

@@ -34,7 +34,8 @@ export interface SlideInCharacter {
   materials: Material[];
   plans: Record<string, ChannelPlan>;
   paint(mesh: IndexedMesh): Uint8Array;
-  buildBody(source: IndexedMesh, paint: Uint8Array, log?: (s: string) => void): Promise<CharacterBody>;
+  /** `roof`: pointed roofs on open pockets (the bear's paws), so they print without support (default on) */
+  buildBody(source: IndexedMesh, paint: Uint8Array, log?: (s: string) => void, options?: { roof?: boolean }): Promise<CharacterBody>;
 }
 
 export const SLIDE_IN_CHARACTERS: Record<SlideInCharacter['id'], SlideInCharacter> = {
