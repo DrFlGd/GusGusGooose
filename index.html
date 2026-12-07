@@ -120,6 +120,36 @@
               <option value="footprint">the bottom face only</option>
             </select>
           </div>
+          <details id="crop-details">
+            <summary>Crop: cut part of the model away</summary>
+            <label class="check"><input type="checkbox" id="crop-on" /> Cut the model along the line in the view</label>
+            <div class="field"><span>The cut runs</span>
+              <select id="crop-axis">
+                <option value="z">level, across its height</option>
+                <option value="x">upright, side to side (X)</option>
+                <option value="y">upright, front to back (Y)</option>
+              </select>
+            </div>
+            <div class="slider">
+              <div class="slider-head"><span>Cut at</span><span class="val"><input type="number" id="crop-at-num" step="0.5" min="0" max="100" /><span class="unit">mm</span></span></div>
+              <input type="range" id="crop-at" min="0" max="100" step="0.5" value="0" />
+            </div>
+            <div class="field"><span>Keep</span>
+              <select id="crop-keep">
+                <option value="high">the part above the cut</option>
+                <option value="low">the part below the cut</option>
+              </select>
+            </div>
+            <div class="slider">
+              <div class="slider-head"><span>Lean the cut</span><span class="val"><input type="number" id="crop-tilt-a-num" step="1" min="-60" max="60" /><span class="unit">°</span></span></div>
+              <input type="range" id="crop-tilt-a" min="-60" max="60" step="1" value="0" />
+            </div>
+            <div class="slider">
+              <div class="slider-head"><span>Lean it the other way</span><span class="val"><input type="number" id="crop-tilt-b-num" step="1" min="-60" max="60" /><span class="unit">°</span></span></div>
+              <input type="range" id="crop-tilt-b" min="-60" max="60" step="1" value="0" />
+            </div>
+            <p id="crop-info" class="small muted">The red part is cut away and the blue sheet is the cut. Drag the arrow on the sheet in the view to move it, or type where it goes, in mm from the model's bottom (or its −X or −Y side). The cut is made before the plug, puck or fill is added.</p>
+          </details>
           <details>
             <summary>Hollow models: fill the underside</summary>
             <div class="field"><span>Fill depth</span><span class="val"><input type="number" id="prep-fill" step="0.5" min="0" value="0" /><span class="unit">mm</span></span></div>
@@ -234,6 +264,40 @@
             <div class="slider-head"><span id="sink-label">Sink into the <span class="cw">goose</span></span><span class="val"><input type="number" id="sink-num" step="0.5" min="0" max="15" /><span class="unit">mm</span></span></div>
             <input type="range" id="sink" min="0" max="15" step="0.5" value="2" />
           </div>
+          <div id="free-move">
+            <p class="small muted">The purple plug holds the magnet and stays on the <span class="cw">goose</span>. Move and turn the model on its own to sit it on the plug: click the model for arrows or rings in the view, or type the numbers. The directions follow the <span class="cw">goose</span>: right is toward its right side, forward toward its face, and the model turns about its own middle.</p>
+            <div class="segmented" id="free-mode" role="tablist" aria-label="What dragging in the view does">
+              <button type="button" role="tab" data-mode="translate" class="active">Move</button>
+              <button type="button" role="tab" data-mode="rotate">Turn</button>
+            </div>
+            <div class="slider">
+              <div class="slider-head"><span><i class="dot red"></i>Right</span><span class="val"><input type="number" id="mv-x-num" step="0.5" min="-60" max="60" /><span class="unit">mm</span></span></div>
+              <input type="range" id="mv-x" min="-60" max="60" step="0.5" value="0" />
+            </div>
+            <div class="slider">
+              <div class="slider-head"><span><i class="dot green"></i>Forward</span><span class="val"><input type="number" id="mv-y-num" step="0.5" min="-60" max="60" /><span class="unit">mm</span></span></div>
+              <input type="range" id="mv-y" min="-60" max="60" step="0.5" value="0" />
+            </div>
+            <div class="slider">
+              <div class="slider-head"><span><i class="dot blue"></i>Up</span><span class="val"><input type="number" id="mv-z-num" step="0.5" min="-60" max="60" /><span class="unit">mm</span></span></div>
+              <input type="range" id="mv-z" min="-60" max="60" step="0.5" value="0" />
+            </div>
+            <div class="slider">
+              <div class="slider-head"><span>Turn</span><span class="val"><input type="number" id="turn-z-num" step="1" min="-180" max="180" /><span class="unit">°</span></span></div>
+              <input type="range" id="turn-z" min="-180" max="180" step="1" value="0" />
+            </div>
+            <div class="slider">
+              <div class="slider-head"><span>Tip forward</span><span class="val"><input type="number" id="turn-x-num" step="1" min="-180" max="180" /><span class="unit">°</span></span></div>
+              <input type="range" id="turn-x" min="-180" max="180" step="1" value="0" />
+            </div>
+            <div class="slider">
+              <div class="slider-head"><span>Lean right</span><span class="val"><input type="number" id="turn-y-num" step="1" min="-90" max="90" /><span class="unit">°</span></span></div>
+              <input type="range" id="turn-y" min="-90" max="90" step="1" value="0" />
+            </div>
+            <div class="row"><button id="free-reset">Back onto the plug</button></div>
+            <p id="free-info" class="small muted"></p>
+          </div>
+          <div id="fixed-move">
           <p id="rings-hint" class="small muted">Click the model in the view for rotation rings: drag the red or green ring to tilt it, the blue one to spin it. Click empty space to hide them.</p>
           <div class="slider">
             <div class="slider-head"><span><i class="dot blue"></i>Spin</span><span class="val"><input type="number" id="spin-num" step="1" min="-180" max="180" /><span class="unit">°</span></span></div>
@@ -254,6 +318,7 @@
           <div class="slider">
             <div class="slider-head"><span>Slide Y</span><span class="val"><input type="number" id="dy-num" step="0.5" min="-30" max="30" /><span class="unit">mm</span></span></div>
             <input type="range" id="dy" min="-30" max="30" step="0.5" value="0" />
+          </div>
           </div>
           <details id="pocket-details">
             <summary>Pocket and clearance</summary>

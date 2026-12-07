@@ -64,6 +64,10 @@ export interface FlatResult {
   mountAt: [number, number];
   /** picture size, mm */
   size: [number, number];
+  /** the picture on its own, without its puck, in the same frame (the same as `solid` without a puck) */
+  body: ManifoldT;
+  /** the puck on its own, in the same frame; absent without one */
+  mount?: ManifoldT;
   warnings: string[];
 }
 
@@ -135,6 +139,8 @@ async function buildFlatWork(design: FlatDesign, opts: FlatOptions): Promise<Fla
   const m = opts.mount;
   const plateContours = (plate.toPolygons() as [number, number][][]).map((p) => p.flat());
   let mountAt: [number, number] = m.at ?? (m.orientation === 'standing' ? [0, -b.height * k / 2] : poleOf(plateContours));
+  let picture: ManifoldT | undefined;
+  let mount: ManifoldT | undefined;
   if (m.orientation === 'standing') {
     // image y becomes up; the plate's back faces +y and its front -y, its bottom edge at z = 0
     const bottom = -b.height * k / 2;
@@ -146,12 +152,16 @@ async function buildFlatWork(design: FlatDesign, opts: FlatOptions): Promise<Fla
       const overlap = Math.min(1.5, depth * 0.5);
       const py = depth / 2 + r - overlap;
       const puck = Manifold.cylinder(m.height, r, r, 64, false).translate(mountAt[0], py, 0);
+      picture = solid.translate(-mountAt[0], -py, 0);
+      mount = puck.translate(-mountAt[0], -py, 0);
       solid = solid.add(puck).translate(-mountAt[0], -py, 0);
       const hb = b.height * k;
       if (m.height > hb * 0.6) warnings.push(`the puck is ${m.height.toFixed(1)} mm tall, most of the picture's ${hb.toFixed(1)} mm height`);
     } else {
       if (m.kind === 'puck') {
         const puck = Manifold.cylinder(m.height + Math.min(1.5, depth * 0.6), r, r, 64, false).translate(mountAt[0], 0, 0);
+        picture = solid.translate(0, 0, m.height);
+        mount = puck;
         solid = solid.translate(0, 0, m.height).add(puck);
         if (m.diameter < depth) warnings.push('the puck is narrower than the plate is thick');
       } else if (m.kind === 'plate') {
@@ -159,20 +169,26 @@ async function buildFlatWork(design: FlatDesign, opts: FlatOptions): Promise<Fla
       }
       // the magnet is at the origin: the picture slides so the mount is there
       solid = solid.translate(-mountAt[0], 0, 0);
+      picture = picture ? picture.translate(-mountAt[0], 0, 0) : solid;
+      if (mount) mount = mount.translate(-mountAt[0], 0, 0);
     }
   } else {
     if (m.kind === 'puck') {
       if (!pointInside(plateContours, mountAt[0], mountAt[1])) warnings.push('the puck sits outside the picture; move it onto the outline');
       const puck = Manifold.cylinder(m.height + Math.min(1, depth / 2), m.diameter / 2, m.diameter / 2, 64, false).translate(mountAt[0], mountAt[1], 0);
+      picture = solid.translate(0, 0, m.height);
+      mount = puck;
       solid = solid.translate(0, 0, m.height).add(puck);
     } else if (m.kind === 'plate' && depth < 4) {
       warnings.push(`a ${depth} mm plate is thin for a magnet inside it; the fit warns if the floor over the pocket is too thin`);
     }
     // the fit cuts the pocket at the origin (into the puck, or into the plate's back): the picture slides so the mount is there
     solid = solid.translate(-mountAt[0], -mountAt[1], 0);
+    picture = picture ? picture.translate(-mountAt[0], -mountAt[1], 0) : solid;
+    if (mount) mount = mount.translate(-mountAt[0], -mountAt[1], 0);
   }
   const sb = solid.boundingBox();
-  return { solid, materials, firstID, mountAt, size: [b.width * k, b.height * k], warnings: warnings.concat(sb.min[2] < -1e-6 ? ['the model dips below its base'] : []) };
+  return { solid, body: picture ?? solid, mount, materials, firstID, mountAt, size: [b.width * k, b.height * k], warnings: warnings.concat(sb.min[2] < -1e-6 ? ['the model dips below its base'] : []) };
 }
 
 /** The point deepest inside a set of outlines (the pole of inaccessibility), by a grid search. */

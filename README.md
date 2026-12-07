@@ -191,9 +191,24 @@ before the fit: the fill finds the cavity the walls enclose above the magnet
 point, fills it from its floor up by the depth you set, following the walls
 and never through the top, and makes that floor the base, so a cowboy hat
 whose brim dips below the crown opening still gets its magnet in the crown.
-The model's angle is set by clicking it in the view, which shows three
-rotation rings (two tilts and the spin about the magnet axis) to drag, with
-sliders in the panel for fine adjustment; the fit uses the same angles.
+On a magnet (the head, the wings, the beak, the otter's and the bear's
+points), the plug or puck that holds the magnet stays on the goose, square
+to the magnet and sunk by Sink, and is shown in purple. The model moves and
+turns on its own: Right, Forward and Up move it along the goose's own
+directions (right toward its right side, forward toward its face), and
+Turn, Tip forward and Lean right turn it about its own middle. A click on
+the model shows arrows to drag it (Move) or rings to turn it (Turn), read
+back into the numbers; "Back onto the plug" puts it where it started, and
+"Put a spot on the plug" moves the clicked spot onto the plug's top. The
+fit joins the model to the plug and warns when they do not touch. On the
+neck band, the bill and beside the goose, the model turns and slides with
+its mount as before, with rotation rings about the magnet axis.
+
+Crop, under Prepare, cuts part of a loaded model away before the plug,
+puck or fill is added: a cut level across its height (or upright across X
+or Y), leaned either way, keeping the part on one side. The view shows the
+cut as a blue sheet with an arrow to drag it, and the part cut away in
+red; letting go cuts it there.
 
 A picture makes an accessory too: drop a PNG, JPG or SVG on the view (or
 choose it under "Or a picture"). A PNG, JPG or WebP opens Print Factory's
@@ -232,8 +247,8 @@ it). The fitted band, with its tabs at the length used, is shown on the
 neck and stays its own part: Export STL gives both files, and the 3MF
 carries the band as a second part.
 
-Each position keeps its own placement and mount (sink, spin, tilts,
-slides, the puck's layout and size, a moved magnet), so moving to another
+Each position keeps its own placement and mount (sink, the free move and
+turn, spin, tilts, slides, the puck's layout and size, a moved magnet), so moving to another
 position starts it from that position's defaults and coming back restores
 what was set there; loading a new model starts every position afresh.
 Stands chooses how the model stands on its magnet: straight up from the

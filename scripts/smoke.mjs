@@ -85,9 +85,9 @@ if (sized.join('/') !== '10/3/0.25/true') throw new Error('the magnet and fit pr
 await page.selectOption('#pocket-preset', 'auto');
 await page.selectOption('#pocket-fit', 'press');
 void plain; void ribbed;
-// tilt: the sliders move the preview, the rings appear on a click on the model, and the fit follows
-await page.fill('#tilt-x', '20');
-await page.dispatchEvent('#tilt-x', 'input');
+// tip: the sliders move the preview, the arrows appear on a click on the model, and the fit follows
+await page.fill('#turn-x', '20');
+await page.dispatchEvent('#turn-x', 'input');
 const [px, py] = await page.evaluate(() => { const p = window.__goose.profile.points.head; return window.__goose.toScreen([p.center[0] + p.axis[0] * 6, p.center[1] + p.axis[1] * 6, p.center[2] + p.axis[2] * 6]); });
 await page.mouse.click(px, py);
 const rings = await page.evaluate(() => window.__goose.ringsShown);
@@ -97,8 +97,8 @@ await page.click('#fit');
 await page.waitForFunction(() => document.getElementById('fit-result').textContent.startsWith('Fitted'), null, { timeout: 120000 });
 console.log('3t. rings on click:', rings, '| tilted 20°:', await page.locator('#fit-result').textContent());
 if (!rings) throw new Error('rotation rings did not appear on a click');
-await page.fill('#tilt-x', '0');
-await page.dispatchEvent('#tilt-x', 'input');
+await page.fill('#turn-x', '0');
+await page.dispatchEvent('#turn-x', 'input');
 
 // generated base: a dome on the left wing
 await page.click('#generator summary');
@@ -228,8 +228,8 @@ console.log('3l.', await status());
 await page.click('.tabs button[data-tab="accessory"]');
 // moving the painted accessory keeps Paint open: entering it fits again, and the paint comes along in the accessory's frame
 const areasBefore = await page.evaluate(() => window.__goose.paintAreas);
-await page.fill('#dx', '3');
-await page.dispatchEvent('#dx', 'input');
+await page.fill('#mv-x', '3');
+await page.dispatchEvent('#mv-x', 'input');
 const paintOpen = await page.evaluate(() => !document.getElementById('paint-tab-button').disabled);
 const t0Carry = Date.now();
 await page.click('.tabs button[data-tab="paint"]');
@@ -251,8 +251,8 @@ console.log('3n.', standInfo, '|', await page.locator('#fit-result').textContent
 if (!/leans 1[3-8]\.\d°/.test(standInfo)) throw new Error('the head tilt was not read');
 await page.screenshot({ path: join(out, '3n-leaning.png') });
 await page.selectOption('#stand', 'magnet');
-await page.fill('#dx', '0');
-await page.dispatchEvent('#dx', 'input');
+await page.fill('#mv-x', '0');
+await page.dispatchEvent('#mv-x', 'input');
 
 // a downloaded model: a 3MF with two parts, dropped in, flipped, scaled to 20 mm wide, with a plug
 const { write3mf } = await import('../src/threemf-write.ts');
@@ -365,29 +365,33 @@ await page.click('#fit');
 await page.waitForFunction(() => document.getElementById('fit-result').textContent.startsWith('Fitted'), null, { timeout: 120000 });
 console.log('8b.', await page.locator('#fit-result').textContent());
 await page.screenshot({ path: join(out, '8-cane-head.png') });
-// the accessory view: the goose goes; the magnet moves to a clicked spot on the picture (along its back, since it stands)
+// the accessory view: the goose goes; a clicked spot on the picture moves onto the top of its plug, which stays put
 await page.click('#focus');
 const caneHidden = await page.evaluate(() => window.__goose.gooseVisible);
 await page.screenshot({ path: join(out, '8c-accessory-view.png') });
-const mountBefore = await page.evaluate(() => window.__goose.mount);
+const plugBefore = await page.evaluate(() => window.__goose.plugTop);
 await page.click('#move-mount');
-const [mx, my] = await page.evaluate(() => { const b = window.__goose.accessoryBox; return window.__goose.modelOnScreen(4, b.min[1], 20); });
+const spot = await page.evaluate(() => { const b = window.__goose.accessoryBox; return [4, b.min[1], 20]; });
+const [mx, my] = await page.evaluate((p) => window.__goose.modelOnScreen(...p), spot);
 await page.mouse.click(mx, my);
-await page.waitForFunction(() => document.getElementById('status').textContent.startsWith('Mount moved'), null, { timeout: 60000 });
-const mountAfter = await page.evaluate(() => window.__goose.mount);
-console.log('8c. goose hidden:', !caneHidden, '| mount', mountBefore.map((v) => v.toFixed(1)).join(','), '→', mountAfter.map((v) => v.toFixed(1)).join(','), '|', await status());
+await page.waitForFunction(() => document.getElementById('status').textContent.startsWith('The model moved'), null, { timeout: 60000 });
+const spotNow = await page.evaluate((p) => window.__goose.modelToWorld(...p), spot);
+const plugAfter = await page.evaluate(() => window.__goose.plugTop);
+const moved = await page.evaluate(() => ['mv-x', 'mv-y', 'mv-z'].map((id) => document.getElementById(id).value));
+console.log('8c. goose hidden:', !caneHidden, '| moved', moved.join(','), '| spot', spotNow.map((v) => v.toFixed(1)).join(','), 'plug top', plugAfter.map((v) => v.toFixed(1)).join(','), '|', await status());
 if (caneHidden) throw new Error('the accessory view did not hide the goose');
-if (Math.abs(mountAfter[0] - mountBefore[0] - 4) > 1) throw new Error('the mount did not move to the clicked spot');
+if (Math.hypot(...plugAfter.map((v, i) => v - plugBefore[i])) > 1e-6) throw new Error('the plug moved with the model');
+if (Math.hypot(...spotNow.map((v, i) => v - plugAfter[i])) > 0.3) throw new Error('the clicked spot did not land on the plug');
 await page.click('#focus');
 await page.evaluate(() => { if (window.__goose.moveMode) document.getElementById('move-mount').click(); });
-// the head keeps a tilt of its own
-await page.fill('#tilt-x', '10');
-await page.dispatchEvent('#tilt-x', 'input');
+// the head keeps a tip of its own
+await page.fill('#turn-x', '10');
+await page.dispatchEvent('#turn-x', 'input');
 // a flat picture on the wing, puck under its back: the wing starts from its own defaults, not the head's spin and tilt
 await page.selectOption('#point', 'left_wing');
 await page.waitForFunction(() => document.getElementById('status').textContent.startsWith('Picture built'), null, { timeout: 60000 });
 const wingInfo = await page.locator('#model-info').textContent();
-const wingPlace = await page.evaluate(() => ['spin', 'tilt-x', 'flat-orientation', 'flat-attach'].map((id) => document.getElementById(id).value).concat([document.getElementById('flat-attach').disabled]));
+const wingPlace = await page.evaluate(() => ['spin', 'turn-x', 'flat-orientation', 'flat-attach'].map((id) => document.getElementById(id).value).concat([document.getElementById('flat-attach').disabled]));
 console.log('8d.', wingInfo, '| wing settings', wingPlace.join('/'));
 if (!/lying flat/.test(wingInfo) || !/under its back/.test(wingInfo)) throw new Error('the picture did not lie flat on the wing');
 if (wingPlace.join('/') !== '0/0/flat/back/true') throw new Error('the wing did not start from its own defaults');
@@ -395,12 +399,12 @@ await page.click('#fit');
 await page.waitForFunction(() => document.getElementById('fit-result').textContent.startsWith('Fitted'), null, { timeout: 120000 });
 console.log('8e.', await page.locator('#fit-result').textContent());
 await page.screenshot({ path: join(out, '8e-cane-wing.png') });
-// back to the head: its spin, tilt and moved mount come back
+// back to the head: its spin, tip and move come back
 await page.selectOption('#point', 'head');
 await page.waitForFunction(() => document.getElementById('status').textContent.startsWith('Picture built'), null, { timeout: 60000 });
-const headBack = await page.evaluate(() => [document.getElementById('spin').value, document.getElementById('tilt-x').value, window.__goose.mount]);
-console.log('8f. head again: spin', headBack[0], 'tilt', headBack[1], 'mount', headBack[2].map((v) => v.toFixed(1)).join(','));
-if (headBack[0] !== caneSpin || headBack[1] !== '10' || Math.abs(headBack[2][0] - mountAfter[0]) > 0.01) throw new Error('the head did not keep its own placement');
+const headBack = await page.evaluate(() => [document.getElementById('spin').value, document.getElementById('turn-x').value, ['mv-x', 'mv-y', 'mv-z'].map((id) => document.getElementById(id).value)]);
+console.log('8f. head again: spin', headBack[0], 'tip', headBack[1], 'moved', headBack[2].join(','));
+if (headBack[0] !== caneSpin || headBack[1] !== '10' || headBack[2].join() !== moved.join()) throw new Error('the head did not keep its own placement');
 // the mount choices: lying flat allows only the back; standing on its bottom edge puts the puck under it
 await page.selectOption('#flat-orientation', 'flat');
 await page.waitForFunction(() => document.getElementById('model-info').textContent.includes('lying flat'), null, { timeout: 60000 });
@@ -413,8 +417,7 @@ console.log('8g. flat:', flatAttach.join('/'), '| standing on its edge:', await 
 if (flatAttach[0] !== 'back' || !flatAttach[1] || flatAttach[2] !== '0') throw new Error('lying flat did not limit the puck to the back');
 await page.selectOption('#flat-attach', 'back');
 await page.waitForFunction(() => document.getElementById('model-info').textContent.includes('behind it'), null, { timeout: 60000 });
-await page.fill('#tilt-x', '0');
-await page.dispatchEvent('#tilt-x', 'input');
+await page.click('#free-reset');
 
 // a raster picture goes through Prepare image: drop the background, keep two colours, use it; Adjust opens it again
 const png = await page.evaluate(async () => {
