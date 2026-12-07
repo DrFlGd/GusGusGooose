@@ -50,6 +50,57 @@ export interface Placement {
   up?: V3;
   /** per-accessory pocket overrides; anything unset mirrors the goose void and the profile */
   pocket?: PocketSpec;
+  /**
+   * Free placement: the accessory's own frame → the world (column-major 4x4,
+   * see freeMatrix), used for the model instead of the stand frame, tilt and
+   * slide. The mount (the plug or puck that holds the magnet) stays square on
+   * the magnet point in the stand frame, sunk and spun but never tilted or slid.
+   */
+  model?: number[];
+}
+
+/** The character's directions for free placement: its right, its forward (head to beak) and up. */
+export interface Axes { right: V3; forward: V3; up: V3 }
+
+/** The axes from a forward direction in the plane: up is +Z, right is forward × up. */
+export function axesFrom(forward: V3): Axes {
+  const f = normalize([forward[0], forward[1], 0]);
+  return { right: cross(f, [0, 0, 1]), forward: f, up: [0, 0, 1] };
+}
+
+/** Where a free move and turn put the accessory: degrees and mm, along the character's axes. */
+export interface FreeMove {
+  /** right, forward, up, mm */
+  move: V3;
+  /** turn (about up, toward the left seen from above), tip forward (the top toward the beak), lean right (the top toward the right), degrees */
+  turn: V3;
+}
+
+/**
+ * The accessory's own frame → the world under a free move and turn: it starts
+ * at `start` (where the magnet frame puts it), turns about its own centre
+ * (`centre`, in its own frame) by the turn read in the character's axes (turn
+ * about up, then tip about right, then lean about forward), and moves along
+ * those axes. Column-major 4x4.
+ */
+export function freeMatrix(start: number[], centre: V3, axes: Axes, free: FreeMove): number[] {
+  const c = applyPoint(start, centre);
+  const { right: r, forward: f, up: u } = axes;
+  const G = [r[0], r[1], r[2], 0, f[0], f[1], f[2], 0, u[0], u[1], u[2], 0, 0, 0, 0, 1];
+  const Gt = [r[0], f[0], u[0], 0, r[1], f[1], u[1], 0, r[2], f[2], u[2], 0, 0, 0, 0, 1];
+  const rad = (d: number) => (d * Math.PI) / 180;
+  const R = mul4(mul4(rotZ(rad(free.turn[0])), rotX(-rad(free.turn[1]))), rotY(rad(free.turn[2])));
+  const m = free.move;
+  const shift: V3 = [r[0] * m[0] + f[0] * m[1] + u[0] * m[2], r[1] * m[0] + f[1] * m[1] + u[1] * m[2], r[2] * m[0] + f[2] * m[1] + u[2] * m[2]];
+  const to = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, c[0] + shift[0], c[1] + shift[1], c[2] + shift[2], 1];
+  const from = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -c[0], -c[1], -c[2], 1];
+  return mul4(mul4(mul4(mul4(to, G), R), Gt), mul4(from, start));
+}
+const rotX = (a: number) => [1, 0, 0, 0, 0, Math.cos(a), Math.sin(a), 0, 0, -Math.sin(a), Math.cos(a), 0, 0, 0, 0, 1];
+const rotY = (a: number) => [Math.cos(a), 0, -Math.sin(a), 0, 0, 1, 0, 0, Math.sin(a), 0, Math.cos(a), 0, 0, 0, 0, 1];
+const rotZ = (a: number) => [Math.cos(a), Math.sin(a), 0, 0, -Math.sin(a), Math.cos(a), 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+function applyPoint(m: number[], p: V3): V3 {
+  return [m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12], m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13], m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14]];
 }
 
 export interface PocketSpec {
@@ -442,16 +493,29 @@ async function fitAccessoryWork(
   accessory: ManifoldT,
   profile: FitProfile,
   placement: Placement,
+  /** the plug or puck that holds the magnet, in the accessory's own frame, when it is placed apart from the model (placement.model) */
+  mount?: ManifoldT | null,
 ): Promise<FitResult> {
   const pt = profile.points[placement.point];
   if (!pt) throw new Error(`unknown magnet point "${placement.point}"; have ${Object.keys(profile.points).join(', ')}`);
   const warnings: string[] = [];
 
   // 1. place the accessory: base at the void mouth, sunk into the goose
-  const [tx, ty] = placement.tilt ?? [0, 0];
-  let placed = accessory.translate(placement.offset[0], placement.offset[1], 0);
-  if (tx || ty) placed = placed.rotate([tx, ty, 0]);
-  placed = placed.transform(standFrame(pt, placement.sink, placement.spin, placement.up) as any);
+  let placed: ManifoldT;
+  if (placement.model) {
+    // free placement: the model where it was moved to, the mount square on the magnet
+    placed = accessory.transform(placement.model as any);
+    if (mount && !mount.isEmpty()) {
+      const plug = mount.transform(standFrame(pt, placement.sink, placement.spin, placement.up) as any);
+      if (placed.intersect(plug).isEmpty()) warnings.push('the model does not reach the plug, so they print apart: move the model onto the plug');
+      placed = placed.add(plug);
+    }
+  } else {
+    const [tx, ty] = placement.tilt ?? [0, 0];
+    placed = accessory.translate(placement.offset[0], placement.offset[1], 0);
+    if (tx || ty) placed = placed.rotate([tx, ty, 0]);
+    placed = placed.transform(standFrame(pt, placement.sink, placement.spin, placement.up) as any);
+  }
   const volumeBefore = placed.volume();
 
   // 2. the goose round the accessory, grown by the clearance
@@ -461,7 +525,10 @@ async function fitAccessoryWork(
   const fitted = placed.subtract(grown);
 
   // 4. and 5. the magnet pocket, then the checks
-  return finishFit(fitted, volumeBefore, pt, profile, placement.pocket ?? {}, placement.sink + profile.clearance + 1, warnings);
+  const result = await finishFit(fitted, volumeBefore, pt, profile, placement.pocket ?? {}, placement.sink + profile.clearance + 1, warnings);
+  // a model off its plug is two bodies because it was moved apart, not because the goose split it
+  if (warnings.some((w) => w.includes('does not reach the plug'))) result.warnings = result.warnings.filter((w) => !w.includes('the cut split the accessory'));
+  return result;
 }
 
 /**

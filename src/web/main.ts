@@ -7,9 +7,9 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import type { Manifold as ManifoldT } from 'manifold-3d';
 import { parseStl, serializeStl, type IndexedMesh } from '../stl.ts';
-import { DEFAULT_PROFILE, pocketSize, fitAccessory, frameAt, fromManifold, fromManifoldTagged, handleCounts, handlesIn, manifold, placementMatrix, release, spinToward, standFrame, surfaceUp, toManifold, toManifoldTagged, type FitProfile, type FitResult, type Placement } from '../fit.ts';
+import { DEFAULT_PROFILE, axesFrom, freeMatrix, pocketSize, fitAccessory, frameAt, fromManifold, fromManifoldTagged, handleCounts, handlesIn, manifold, placementMatrix, release, spinToward, standFrame, surfaceUp, toManifold, toManifoldTagged, type FitProfile, type FitResult, type Placement } from '../fit.ts';
 import { loadModel } from '../load-model.ts';
-import { DEFAULT_PREPARE, holdsMagnet, prepareAccessory, type PrepareOptions, type Side } from '../prepare.ts';
+import { DEFAULT_PREPARE, holdsMagnet, prepareAccessory, type Crop, type PrepareOptions, type Prepared, type Side } from '../prepare.ts';
 import { buildFlat, cssColor, DEFAULT_FLAT, svgDesign, type FlatDesign, type FlatOptions } from '../flat.ts';
 import { bounds, type Contour, type RGB } from '../vendor/contour.ts';
 import { decodeImage, type Raster } from '../vendor/trace.ts';
@@ -216,10 +216,46 @@ let profile: FitProfile;
 let accessoryMesh: IndexedMesh | null = null;
 let accessoryManifold: ManifoldT | null = null;
 let accessoryObject: THREE.Mesh | null = null;
-// the accessory hangs in a pivot at the magnet point: the pivot carries the frame and the tilt/spin, the mesh only the slide
+// the accessory hangs in a pivot at the magnet point: the pivot carries the frame and the tilt/spin, the mesh only the slide.
+// For a free placement (the model moved and turned on its own, apart from its plug) the pivot hangs in two groups more:
+// freeFrame at the model's middle, in the character's axes, carrying the move, and freeTurn in it carrying the turn
+const accessoryRoot = new THREE.Group();
+const freeFrame = new THREE.Group();
+const freeTurn = new THREE.Group();
 const accessoryPivot = new THREE.Group();
+accessoryRoot.add(freeFrame); freeFrame.add(freeTurn); freeTurn.add(accessoryPivot);
+/** the model on its own and the plug or puck that holds its magnet, apart (the mount stays on the magnet when the model moves) */
+let accessoryBody: ManifoldT | null = null;
+let accessoryMount: ManifoldT | null = null;
+/** the middle of the model's box in its own frame: what it turns about */
+let bodyCentre: V3 = [0, 0, 0];
+const plugMaterial = new THREE.MeshStandardMaterial({ color: 0xa855f7, roughness: 0.5, transparent: true, opacity: 0.85 });
+let plugObject: THREE.Mesh | null = null;
 let fittedObject: THREE.Mesh | null = null;
 let fitted: FitResult | null = null;
+// ---------- the crop: a cut across a loaded model, made in prepare before the plug, puck or fill ----------
+// the view shows the cut as a blue sheet on the model with an arrow to drag it, and the part cut away in red
+/** the crop the model was last prepared with, its plane in the prepared frame, and the loaded model → prepared frame */
+let lastCrop: { crop: Crop; plane: NonNullable<Prepared['crop']>; transform: number[] } | null = null;
+renderer.localClippingEnabled = true;
+const cropClip = new THREE.Plane();
+const cropAwayMaterial = new THREE.MeshStandardMaterial({ color: 0xff5a4f, roughness: 0.7, transparent: true, opacity: 0.4, depthWrite: false, clippingPlanes: [cropClip], side: THREE.DoubleSide });
+const cropSheet = new THREE.Group();
+{
+  const sheet = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: 0x1d7bff, transparent: true, opacity: 0.22, side: THREE.DoubleSide, depthWrite: false }));
+  const edge = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]].map(([x, y]) => new THREE.Vector3(x, y, 0))), new THREE.LineBasicMaterial({ color: 0x1d7bff }));
+  sheet.name = 'sheet'; edge.name = 'edge';
+  cropSheet.add(sheet, edge);
+}
+let cropAway: THREE.Mesh | null = null;
+let cropAwayOf: ManifoldT | null = null;
+const cropGizmo = new TransformControls(camera, renderer.domElement);
+cropGizmo.setMode('translate');
+cropGizmo.setSpace('local');
+cropGizmo.showX = cropGizmo.showY = false; // only along the sheet's normal
+cropGizmo.setSize(0.8);
+scene.add(cropGizmo.getHelper());
+
 let activePoint = '';
 // the goose's colours: one material per filament, tracked through booleans as Manifold runs
 let gooseMaterials: Material[] = [{ name: 'Goose', color: '#e9dcc3' }];
@@ -639,7 +675,7 @@ function clearModel() {
   currentBuild = null;
   updateLibraryButtons();
   carry = null;
-  const gone = [rawModel, accessoryManifold, baseManifold];
+  const gone = [rawModel, accessoryManifold, accessoryBody, accessoryMount, baseManifold];
   rawModel = null;
   rawName = '';
   sourceFile = null;
@@ -650,6 +686,8 @@ function clearModel() {
   if (modelTags) { modelTags = null; setPalette(DEFAULT_PALETTE); }
   baseManifold = null;
   accessoryManifold = null;
+  accessoryBody = null; accessoryMount = null;
+  lastCrop = null;
   accessoryPrep = null;
   retire(gone);
   updatePaintButton();
@@ -657,6 +695,8 @@ function clearModel() {
   writeSites(null);
   loadSerial++;
   if (accessoryObject) { accessoryPivot.remove(accessoryObject); accessoryObject.geometry.dispose(); accessoryObject = null; gizmo.detach(); }
+  if (plugObject) { accessoryRoot.remove(plugObject); plugObject.geometry.dispose(); plugObject = null; }
+  showCrop();
   if (ghost) { scene.remove(ghost); ghost.geometry.dispose(); ghost = null; cropKey = ''; }
   dropHandles();
   for (const id of ['accessory-file', 'cloth-file', 'flat-file']) $<HTMLInputElement>(id).value = ''; // so the same file can be loaded again
@@ -697,6 +737,7 @@ async function applyPrepare() {
   prep.plug = pd > 0 && ph > 0 ? { diameter: pd, height: ph } : undefined;
   const fillDepth = Number($<HTMLInputElement>('prep-fill').value);
   prep.fill = fillDepth > 0 ? fillDepth : undefined;
+  prep.crop = cropOptions();
   // the puck: always, never, or when the model on its own has no room for the pocket at the magnet; under the model or behind it
   const garment = modelUse === 'garment';
   const puckMode = garment || activePoint === 'neck' || isFace(activePoint) ? 'never' : $<HTMLSelectElement>('prep-puck').value;
@@ -704,7 +745,7 @@ async function applyPrepare() {
   const attach = $<HTMLSelectElement>('prep-puck-attach').value as 'under' | 'behind';
   const puck = { diameter: Number($<HTMLInputElement>('prep-puck-d').value) || magnet.diameter + 4, height: Number($<HTMLInputElement>('prep-puck-h').value) || magnet.puckHeight, at: puckAt, attach };
   // the same model prepared the same way (another position with the same mount) needs no second pass
-  const key = JSON.stringify([loadSerial, prep.down, prep.scale, prep.width, prep.centre, prep.plug, prep.fill, puckMode, puck]);
+  const key = JSON.stringify([loadSerial, prep.down, prep.scale, prep.width, prep.centre, prep.plug, prep.fill, prep.crop, puckMode, puck]);
   if (key === preparedKey && accessoryObject) { updatePreview(); return; }
   if (prep.fill) { status('Filling the hollow underside…'); await new Promise((r) => setTimeout(r, 20)); }
   try {
@@ -721,15 +762,18 @@ async function applyPrepare() {
       : `Puck ${prep.puck!.diameter.toFixed(1)} × ${prep.puck!.height.toFixed(1)} mm under (${prepared.puck.at.map((v) => v.toFixed(1)).join(', ')}) of the model; it is the base now.`;
     else if (puckMode === 'never') puckNote = '';
     $('puck-info').textContent = puckNote;
-    const before = accessoryManifold;
+    const before = [accessoryManifold, accessoryBody, accessoryMount];
     accessoryManifold = prepared.solid;
+    setParts(prepared.body, prepared.mount);
     retire(before);
     accessoryPrep = { raw: rawModel, transform: prepared.transform };
+    lastCrop = prep.crop && prepared.crop ? { crop: prep.crop, plane: prepared.crop, transform: prepared.transform } : null;
+    if (prepared.crop) updateCropRange(prepared.crop.length);
     accessoryMesh = fromManifold(prepared.solid);
     const size = prepared.size.map((v) => v.toFixed(1)).join(' × ');
     const fill = prepared.fill ? ` Filled ${prepared.fill.volume.toFixed(0)} mm³, ${prepared.fill.depth.toFixed(1)} mm deep from a floor ${prepared.fill.floor.toFixed(1)} mm above the lowest point.` : '';
     if (garment) status(`${rawName}: ${size} mm, loaded as a garment${prep.width ? ` (scaled ×${prepared.scale.toFixed(3)})` : ''}.${fill}${prepared.warnings.length ? ` ${prepared.warnings.join('; ')}.` : ''} It is shown where it will sit; set how it sits under Fit and Adjust, then press Fit loaded model.`);
-    else status(`${rawName}: ${size} mm after preparing${prep.width ? ` (scaled ×${prepared.scale.toFixed(3)})` : ''}.${fill}${prepared.puck ? ` Puck added ${attach === 'behind' ? 'behind' : 'underneath'}.` : ''}${prepared.warnings.length ? ` ${prepared.warnings.join('; ')}.` : ''} Place it, then Fit.`);
+    else status(`${rawName}: ${size} mm after preparing${prep.width ? ` (scaled ×${prepared.scale.toFixed(3)})` : ''}.${prepared.crop ? ` Cropped ${prepared.crop.removed.toFixed(0)} mm³ away.` : ''}${fill}${prepared.puck ? ` Puck added ${attach === 'behind' ? 'behind' : 'underneath'}.` : ''}${prepared.warnings.length ? ` ${prepared.warnings.join('; ')}.` : ''} Place it, then Fit.`);
   } catch (err) {
     status(`Prepare failed: ${(err as Error).message}`);
     return;
@@ -744,13 +788,24 @@ function showAccessory() {
   if (!accessoryMesh) return;
   clearFitted();
   if (accessoryObject) { accessoryPivot.remove(accessoryObject); accessoryObject.geometry.dispose(); }
+  if (plugObject) { accessoryRoot.remove(plugObject); plugObject.geometry.dispose(); plugObject = null; }
+  // placed freely, the model shows on its own and its plug apart, on the magnet; otherwise the two as one
+  shownFree = isFree();
+  const shown = shownFree && accessoryBody ? accessoryBody : accessoryManifold;
   // a model with its own colours is previewed in them
-  const tagged = modelTags && accessoryManifold ? fromManifoldTagged(accessoryManifold, modelTags.firstID, modelTags.count, modelTags.fallback) : null;
+  const tagged = modelTags && shown ? fromManifoldTagged(shown, modelTags.firstID, modelTags.count, modelTags.fallback) : null;
   accessoryObject = tagged
     ? new THREE.Mesh(colouredGeometry(tagged.mesh, tagged.faceMaterial, palette), accessoryColouredMaterial)
-    : new THREE.Mesh(toGeometry(accessoryMesh), accessoryMaterial);
+    : new THREE.Mesh(toGeometry(shown && shown !== accessoryManifold ? fromManifold(shown) : accessoryMesh), accessoryMaterial);
   accessoryPivot.add(accessoryObject);
-  if (!accessoryPivot.parent) scene.add(accessoryPivot);
+  if (shownFree && accessoryMount) {
+    plugObject = new THREE.Mesh(toGeometry(fromManifold(accessoryMount)), plugMaterial);
+    plugObject.matrixAutoUpdate = false;
+    plugObject.renderOrder = 1;
+    accessoryRoot.add(plugObject);
+  }
+  if (!accessoryRoot.parent) scene.add(accessoryRoot);
+  showCrop();
   $('accessory-controls').classList.remove('hidden');
   updateMountControls();
   updatePreview();
@@ -907,9 +962,10 @@ async function buildFlatNow() {
   try {
     const r = await buildFlat(flatDesign, opts);
     if (serial !== flatSerial) { retire(r); return; }
-    const before = [flatResult, accessoryManifold];
+    const before = [flatResult, accessoryManifold, accessoryBody, accessoryMount];
     flatResult = r;
     accessoryManifold = r.solid;
+    setParts(r.body, r.mount);
     retire(before);
     accessoryPrep = null; // a picture is built again, not moved: its paint follows only a change of placement
     accessoryMesh = fromManifold(r.solid);
@@ -954,22 +1010,24 @@ for (const id of ['flat-orientation', 'flat-attach']) {
 // ---------- the magnet mount and the placement, per position ----------
 // each position keeps its own placement and mount, so a picture standing on the head and one lying on a wing do not
 // share a spin or a puck; a new model starts every position afresh from its defaults
-const POSITION_FIELDS = ['face-bill', 'face-gap', 'face-holder', 'stand', 'sink', 'spin', 'tilt-x', 'tilt-y', 'dx', 'dy', 'flat-mount', 'flat-orientation', 'flat-attach', 'flat-puck-d', 'flat-puck-h', 'prep-puck', 'prep-puck-attach', 'prep-puck-d', 'prep-puck-h'];
+const FREE_FIELDS = ['mv-x', 'mv-y', 'mv-z', 'turn-z', 'turn-x', 'turn-y'];
+const POSITION_FIELDS = ['face-bill', 'face-gap', 'face-holder', 'stand', 'sink', 'spin', 'tilt-x', 'tilt-y', 'dx', 'dy', ...FREE_FIELDS, 'flat-mount', 'flat-orientation', 'flat-attach', 'flat-puck-d', 'flat-puck-h', 'prep-puck', 'prep-puck-attach', 'prep-puck-d', 'prep-puck-h'];
 interface PositionState { values: Record<string, string>; flatMountAt?: [number, number]; puckAt?: [number, number] }
 const positions = new Map<string, PositionState>();
+const freeZeros = () => Object.fromEntries(FREE_FIELDS.map((id) => [id, '0']));
 /** A position's starting settings: pictures stand up on the head (puck behind, resting on it) and lie flat elsewhere; the neck band needs no magnet. */
 function positionDefaults(name: string): Record<string, string> {
   // a finished part stands as it came: nothing sunk, tilted or added for a magnet
   if (name === PREFITTED) return {
     'face-bill': 'covered', 'face-gap': '2', 'face-holder': 'auto',
-    stand: 'magnet', sink: '0', spin: '0', 'tilt-x': '0', 'tilt-y': '0', dx: '0', dy: '0',
+    stand: 'magnet', sink: '0', spin: '0', 'tilt-x': '0', 'tilt-y': '0', dx: '0', dy: '0', ...freeZeros(),
     'flat-mount': 'none', 'flat-orientation': 'flat', 'flat-attach': 'back', 'flat-puck-d': '', 'flat-puck-h': '',
     'prep-puck': 'never', 'prep-puck-attach': 'under', 'prep-puck-d': '', 'prep-puck-h': '',
   };
   const face = isFace(name);
   return {
     'face-bill': 'covered', 'face-gap': '2', 'face-holder': 'auto',
-    stand: 'magnet', sink: name === 'neck' || name === 'mask' ? '0' : name === 'mustache' ? '0.5' : face ? '1' : '2', spin: '0', 'tilt-x': '0', 'tilt-y': '0', dx: '0', dy: '0',
+    stand: 'magnet', sink: name === 'neck' || name === 'mask' ? '0' : name === 'mustache' ? '0.5' : face ? '1' : '2', spin: '0', 'tilt-x': '0', 'tilt-y': '0', dx: '0', dy: '0', ...freeZeros(),
     'flat-mount': name === 'neck' ? 'none' : 'puck', 'flat-orientation': name === 'head' ? 'standing' : 'flat', 'flat-attach': 'back', 'flat-puck-d': '', 'flat-puck-h': '',
     'prep-puck': name === 'neck' || face ? 'never' : 'auto', 'prep-puck-attach': 'under', 'prep-puck-d': '', 'prep-puck-h': '',
   };
@@ -994,7 +1052,7 @@ function restorePosition() {
   puckAt = saved?.puckAt;
   updateMountControls();
   if (!saved) $<HTMLInputElement>('spin').value = String(defaultSpin());
-  for (const id of ['sink', 'spin', 'tilt-x', 'tilt-y', 'dx', 'dy']) syncSlider(id);
+  for (const id of ['sink', 'spin', 'tilt-x', 'tilt-y', 'dx', 'dy', ...FREE_FIELDS]) syncSlider(id);
 }
 /** Forgets every position's settings (a new model), and sets the current one to its defaults. */
 function resetPositions() {
@@ -1017,6 +1075,12 @@ function updateMountControls() {
   updateFacePanel();
   // a finished part only turns and slides on the plate: no sinking, tilting or fitting
   for (const id of ['tilt-x', 'tilt-y']) $(id).closest('.slider')!.classList.toggle('hidden', pre);
+  // a model on a magnet moves and turns on its own, apart from its plug; on the neck band, the bill or the plate it
+  // turns and slides with its mount as before
+  const free = isFree();
+  $('free-move').classList.toggle('hidden', !free);
+  $('fixed-move').classList.toggle('hidden', free);
+  if (!moveMode) $('move-mount').textContent = moveWords();
   $('fit').classList.toggle('hidden', pre);
   $('flat-mount-controls').classList.toggle('hidden', !flatDesign);
   $('puck-controls').classList.toggle('hidden', !rawModel);
@@ -1067,7 +1131,7 @@ $<HTMLSelectElement>('gen-shape').onchange = (e) => {
 // for finding leaks from the console: how many engine solids were made, given back, and made outside any scope
 (window as unknown as { engineHandles: typeof handleCounts }).engineHandles = handleCounts;
 function retire(...old: unknown[]) {
-  const inUse = handlesIn([rawModel, accessoryManifold, baseManifold, decorationManifold, gooseManifold, fitted, fittedBand, neckBand, flatResult, garmentCut?.whole]);
+  const inUse = handlesIn([rawModel, accessoryManifold, accessoryBody, accessoryMount, baseManifold, decorationManifold, gooseManifold, fitted, fittedBand, neckBand, flatResult, garmentCut?.whole]);
   for (const h of handlesIn(old)) if (!inUse.has(h)) release(h);
 }
 
@@ -1102,11 +1166,12 @@ async function generateBase(): Promise<ManifoldT> {
 }
 
 async function useBase() {
-  const before = [baseManifold, accessoryManifold];
+  const before = [baseManifold, accessoryManifold, accessoryBody, accessoryMount];
   baseManifold = await generateBase();
   let m = baseManifold;
   if (decorationManifold) m = m.add(decorationManifold);
   accessoryManifold = m;
+  setParts(m, undefined);
   retire(before);
   accessoryMesh = fromManifold(m);
   showAccessory();
@@ -1155,9 +1220,30 @@ function updateStandInfo() {
     : `Straight up from the magnet. The ${where} itself leans ${s.tiltDeg.toFixed(1)}° from it.`;
 }
 
+// ---------- free placement: the model moves and turns on its own, its plug stays on the magnet ----------
+/** Whether the model at this position is placed freely: on a magnet (not the neck band, the bill or the plate beside). */
+const isFree = () => !!activePoint && activePoint !== 'neck' && activePoint !== PREFITTED && !isFace(activePoint);
+/** whether the view shows the model apart from its plug (a free position) or the two as one */
+let shownFree = false;
+/** Keeps the model and its mount apart (prepare and the picture make both), and the middle the model turns about. */
+function setParts(body: ManifoldT, mount: ManifoldT | undefined) {
+  accessoryBody = body;
+  accessoryMount = mount ?? null;
+  const bb = body.boundingBox();
+  bodyCentre = [0, 1, 2].map((i) => (bb.min[i] + bb.max[i]) / 2) as V3;
+}
+/** The character's right, forward and up, which the free move and turn follow. */
+const characterAxes = () => axesFrom(forwardOnGoose());
+/** The free move (right, forward, up, mm) and turn (turn, tip forward, lean right, degrees) as typed. */
+function freeValues(): { move: V3; turn: V3 } {
+  const n = (id: string) => Number($<HTMLInputElement>(id).value) || 0;
+  return { move: [n('mv-x'), n('mv-y'), n('mv-z')], turn: [n('turn-z'), n('turn-x'), n('turn-y')] };
+}
+const moveWords = () => (isFree() ? 'Put a spot on the plug: click the model' : 'Move the magnet: click the model');
+
 function placement(): Placement {
   const num = (id: string) => { const v = $<HTMLInputElement>(id).value; return v === '' ? undefined : Number(v); };
-  return {
+  const start: Placement = {
     point: activePoint,
     sink: Number($<HTMLInputElement>('sink').value),
     spin: Number($<HTMLInputElement>('spin').value),
@@ -1174,6 +1260,10 @@ function placement(): Placement {
       ribCrush: num('pocket-rib-crush'),
     },
   };
+  const pt = isFree() ? currentPoint() : undefined;
+  if (!pt) return start;
+  // the model starts where the magnet frame puts it (with any spin, tilt or slide of an older build) and moves on from there
+  return { ...start, model: freeMatrix(placementMatrix(pt, start), bodyCentre, characterAxes(), freeValues()) };
 }
 
 // ---------- magnet presets: common discs fill the size boxes, a fit preset the clearances; typing makes them custom ----------
@@ -1224,12 +1314,41 @@ const FIT_PRESETS: Record<string, { radial: number; axial: number; ribs: boolean
 }
 
 function updatePreview() {
-  for (const id of ['sink', 'spin', 'tilt-x', 'tilt-y', 'dx', 'dy', 'clearance']) syncSlider(id);
+  for (const id of ['sink', 'spin', 'tilt-x', 'tilt-y', 'dx', 'dy', 'clearance', ...FREE_FIELDS]) syncSlider(id);
   if (!accessoryObject) return;
   const pt = currentPoint();
   if (!pt) return;
+  if (isFree() !== shownFree) { showAccessory(); return; } // to or from a position where the model moves apart from its plug
   const pl = placement();
   updateStandInfo();
+  freeFrame.position.set(0, 0, 0); freeFrame.quaternion.identity();
+  freeTurn.quaternion.identity();
+  if (plugObject) plugObject.visible = false;
+  if (pl.model) {
+    // the model: the magnet frame puts it at its start; freeFrame sits at its middle in the character's axes, moved, and
+    // freeTurn turns it, so the arrows and rings in the view move it the way the numbers do
+    const start = new THREE.Matrix4().fromArray(placementMatrix(pt, pl));
+    const c = new THREE.Vector3(...bodyCentre).applyMatrix4(start);
+    const ax = characterAxes();
+    const G = new THREE.Matrix4().makeBasis(new THREE.Vector3(...ax.right), new THREE.Vector3(...ax.forward), new THREE.Vector3(...ax.up));
+    const { move, turn } = freeValues();
+    freeFrame.position.copy(c).add(new THREE.Vector3(...move).applyMatrix4(G));
+    freeFrame.quaternion.setFromRotationMatrix(G);
+    const rad = THREE.MathUtils.degToRad;
+    freeTurn.quaternion.setFromEuler(new THREE.Euler(-rad(turn[1]), rad(turn[2]), rad(turn[0]), 'ZXY'));
+    G.clone().transpose().multiply(new THREE.Matrix4().makeTranslation(-c.x, -c.y, -c.z)).multiply(start)
+      .decompose(accessoryPivot.position, accessoryPivot.quaternion, accessoryPivot.scale);
+    accessoryObject.position.set(0, 0, 0);
+    accessoryObject.visible = !fittedObject;
+    if (plugObject) {
+      // the plug stays square on the magnet: sunk and spun with it, never tilted, slid or moved with the model
+      plugObject.matrix.fromArray(pointFrame(pt, pl.sink, pl.spin, pl.up));
+      plugObject.visible = !fittedObject;
+    }
+    if (fittedObject) gizmo.detach();
+    showCrop();
+    return;
+  }
   if (isFace(activePoint)) {
     // a face piece's whole placement is one matrix, worked out on the bill; the mesh carries no slide of its own
     const b = bill();
@@ -1249,6 +1368,7 @@ function updatePreview() {
   accessoryObject.position.set(pl.offset[0], pl.offset[1], 0);
   accessoryObject.visible = !fittedObject;
   if (fittedObject) gizmo.detach();
+  showCrop();
   placeFinished();
 }
 /**
@@ -1267,9 +1387,21 @@ function placeFinished() {
   }, 150);
 }
 
-for (const id of ['sink', 'spin', 'tilt-x', 'tilt-y', 'dx', 'dy', 'clearance']) {
+for (const id of ['sink', 'spin', 'tilt-x', 'tilt-y', 'dx', 'dy', 'clearance', ...FREE_FIELDS]) {
   $<HTMLInputElement>(id).oninput = () => { clearFitted(); updatePreview(); };
 }
+$('free-reset').onclick = () => {
+  for (const id of FREE_FIELDS) $<HTMLInputElement>(id).value = '0';
+  clearFitted();
+  updatePreview();
+  status('The model is back where it started, on its plug.');
+};
+let freeMode: 'translate' | 'rotate' = 'translate';
+for (const b of document.querySelectorAll<HTMLButtonElement>('#free-mode button')) b.onclick = () => {
+  freeMode = b.dataset.mode as 'translate' | 'rotate';
+  for (const x of document.querySelectorAll<HTMLButtonElement>('#free-mode button')) x.classList.toggle('active', x === b);
+  showGizmo(!!accessoryObject?.visible);
+};
 $<HTMLSelectElement>('stand').onchange = () => { clearFitted(); updatePreview(); };
 
 // ---------- rotation rings on the accessory ----------
@@ -1284,6 +1416,27 @@ gizmo.addEventListener('dragging-changed', (e) => { controls.enabled = !(e as un
 gizmo.addEventListener('objectChange', () => {
   const pt = currentPoint();
   if (!pt) return;
+  if (gizmo.object === freeFrame || gizmo.object === freeTurn) {
+    // read the arrows or rings back into the numbers, in the character's axes
+    const set = (id: string, v: number, step: number, limit: number) => { $<HTMLInputElement>(id).value = String(Math.max(-limit, Math.min(limit, Number((Math.round(v / step) * step).toFixed(2))))); };
+    if (gizmo.object === freeFrame) {
+      const start = new THREE.Matrix4().fromArray(placementMatrix(pt, placement()));
+      const c = new THREE.Vector3(...bodyCentre).applyMatrix4(start);
+      const ax = characterAxes();
+      const d = freeFrame.position.clone().sub(c);
+      set('mv-x', d.dot(new THREE.Vector3(...ax.right)), 0.1, 60);
+      set('mv-y', d.dot(new THREE.Vector3(...ax.forward)), 0.1, 60);
+      set('mv-z', d.dot(new THREE.Vector3(...ax.up)), 0.1, 60);
+    } else {
+      const e = new THREE.Euler().setFromQuaternion(freeTurn.quaternion, 'ZXY');
+      set('turn-z', THREE.MathUtils.radToDeg(e.z), 0.5, 180);
+      set('turn-x', -THREE.MathUtils.radToDeg(e.x), 0.5, 180);
+      set('turn-y', THREE.MathUtils.radToDeg(e.y), 0.5, 90);
+    }
+    clearFitted();
+    updatePreview();
+    return;
+  }
   const pl = placement();
   // what is left once the bare frame is taken off the pivot: Rz(spin) · Ry(tilt y) · Rx(tilt x)
   const bare = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().fromArray(pointFrame(pt, pl.sink, 0, pl.up)));
@@ -1299,8 +1452,11 @@ gizmo.addEventListener('objectChange', () => {
 /** Shows the rings on the accessory, or hides them. */
 function showGizmo(on: boolean) {
   if (isFace(activePoint)) on = false; // a face piece turns with the spin and tilt sliders
+  const free = isFree() && shownFree;
+  // a free model: arrows that move it or rings that turn it about its middle; otherwise rings about the magnet
+  gizmo.setMode(free ? freeMode : 'rotate');
   gizmo.showX = gizmo.showY = activePoint !== PREFITTED; // a finished part only spins on the plate
-  if (on && accessoryObject && accessoryObject.visible) gizmo.attach(accessoryPivot);
+  if (on && accessoryObject && accessoryObject.visible) gizmo.attach(free ? (freeMode === 'translate' ? freeFrame : freeTurn) : accessoryPivot);
   else gizmo.detach();
 }
 for (const id of ['pocket-dia', 'pocket-thick', 'pocket-radial', 'pocket-axial', 'pocket-none', 'pocket-ribs', 'pocket-rib-count', 'pocket-rib-crush']) {
@@ -1435,8 +1591,11 @@ async function runFit(): Promise<boolean> {
       $('face-info').textContent = r.holder;
     } else {
       const pl = placement();
-      fitted = await fitAccessory(gooseManifold, accessoryManifold, profile, pl);
-      frame = placementMatrix(profile.points[pl.point], pl);
+      // placed freely: the model where it was moved to, its plug on the magnet
+      fitted = pl.model && accessoryBody
+        ? await fitAccessory(gooseManifold, accessoryBody, profile, pl, accessoryMount)
+        : await fitAccessory(gooseManifold, accessoryManifold, profile, { ...pl, model: undefined });
+      frame = pl.model && accessoryBody ? pl.model : placementMatrix(profile.points[pl.point], pl);
     }
     const tagged = modelTags ? fromManifoldTagged(fitted.solid, modelTags.firstID, modelTags.count, modelTags.fallback) : null;
     showFitted(fitted.mesh, tagged?.faceMaterial);
@@ -1639,7 +1798,7 @@ const focusOn = () => focus && tab !== 'hole';
 let savedView: { position: THREE.Vector3; target: THREE.Vector3 } | null = null;
 /** The part on its own: fitted, placed, or the wrap preview. */
 function focusSubject(): THREE.Object3D | null {
-  return fittedObject ?? (accessoryObject && accessoryObject.visible ? accessoryPivot : null) ?? (ghost && ghost.visible ? ghost : null);
+  return fittedObject ?? (accessoryObject && accessoryObject.visible ? accessoryRoot : null) ?? (ghost && ghost.visible ? ghost : null);
 }
 /** Hides or shows everything that is not the part; the camera frames the part when the goose goes, and comes back after. */
 function applyFocus() {
@@ -1708,13 +1867,32 @@ $('focus').onclick = () => {
 function setMoveMode(on: boolean) {
   moveMode = on;
   $('move-mount').classList.toggle('active', on);
-  $('move-mount').textContent = on ? 'Click the model where the magnet goes (Esc stops)' : 'Move the magnet: click the model';
+  $('move-mount').textContent = on ? (isFree() ? 'Click the spot that goes on the plug (Esc stops)' : 'Click the model where the magnet goes (Esc stops)') : moveWords();
   if (on) showGizmo(false);
 }
 $('move-mount').onclick = () => setMoveMode(!moveMode);
 window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && moveMode) setMoveMode(false); });
 /** Puts the magnet under a world point on the accessory: the puck or the picture's mount moves there, or a plain model slides. */
 async function moveMountTo(world: THREE.Vector3) {
+  const pt = currentPoint();
+  if (isFree() && pt && accessoryObject) {
+    // a free model moves so the spot clicked sits on the middle of the plug's top (the magnet's mouth without a plug)
+    const pl = placement();
+    const top = accessoryMount ? accessoryMount.boundingBox().max[2] : 0;
+    const target = new THREE.Vector3(0, 0, top).applyMatrix4(new THREE.Matrix4().fromArray(pointFrame(pt, pl.sink, pl.spin, pl.up)));
+    const d = target.sub(world);
+    const ax = characterAxes();
+    const clamp = (v: number) => Math.max(-60, Math.min(60, Math.round(v * 10) / 10));
+    const { move } = freeValues();
+    $<HTMLInputElement>('mv-x').value = String(clamp(move[0] + d.dot(new THREE.Vector3(...ax.right))));
+    $<HTMLInputElement>('mv-y').value = String(clamp(move[1] + d.dot(new THREE.Vector3(...ax.forward))));
+    $<HTMLInputElement>('mv-z').value = String(clamp(move[2] + d.dot(new THREE.Vector3(...ax.up))));
+    clearFitted();
+    updatePreview();
+    setMoveMode(false);
+    status(accessoryMount ? 'The model moved so that spot sits on top of the plug. Fit again.' : 'The model moved so that spot sits on the magnet. Fit again.');
+    return;
+  }
   accessoryPivot.updateMatrixWorld(true);
   const p = accessoryPivot.worldToLocal(world.clone());
   const pl = placement();
@@ -2073,11 +2251,12 @@ function setTab(name: string) {
   applyFocus();
   // the print tab shows the slide-in build in place of the fitting character, without the accessory
   slotsGroup.visible = name === 'goose';
-  accessoryPivot.visible = name !== 'goose';
+  accessoryRoot.visible = name !== 'goose';
   if (fittedObject) fittedObject.visible = name !== 'goose';
   showApart();
   if (name === 'goose' && !slotsBuilt && !figureBuilt && !slotsBuilding) void buildSlotsNow();
   if (name !== 'accessory') { showGizmo(false); setMoveMode(false); }
+  showCrop();
   drawOverlay();
   // in paint mode the left button paints and the right button orbits
   controls.mouseButtons = name === 'paint'
@@ -3040,8 +3219,8 @@ renderer.domElement.addEventListener('pointerup', (e) => {
     const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
     raycaster.setFromCamera(ndc, camera);
     const target = fittedObject ?? accessoryObject!;
-    const hit = raycaster.intersectObject(target)[0];
-    if (!hit) { status('Click on the model to put the magnet there.'); return; }
+    const hit = raycaster.intersectObject(target, false)[0]; // the model itself, not the crop's sheet on it
+    if (!hit) { status(isFree() ? 'Click on the model: that spot goes on the plug.' : 'Click on the model to put the magnet there.'); return; }
     moveMountTo(hit.point);
     return;
   }
@@ -3049,7 +3228,8 @@ renderer.domElement.addEventListener('pointerup', (e) => {
     const rect = renderer.domElement.getBoundingClientRect();
     const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
     raycaster.setFromCamera(ndc, camera);
-    showGizmo(raycaster.intersectObject(accessoryObject).length > 0);
+    if (cropGizmo.dragging || cropGizmo.axis) return; // the crop's arrow
+    showGizmo(raycaster.intersectObject(accessoryObject, false).length > 0);
     return;
   }
   if (tab !== 'hole' || !gooseObject) return;
@@ -3382,12 +3562,12 @@ function restorePaint(bytes: Uint8Array): string {
 
 /** The view as it is, cropped square, without the magnet markers, rings or grid. */
 async function captureThumbnail(size = 512): Promise<Uint8Array> {
-  const hide = [markers, guides, cutGuide, seamGroup, grid, gizmo.getHelper(), pickMarker].filter((o): o is THREE.Object3D => !!o);
+  const hide = [markers, guides, cutGuide, seamGroup, grid, gizmo.getHelper(), cropGizmo.getHelper(), cropSheet, cropAway, pickMarker].filter((o): o is THREE.Object3D => !!o);
   const was = hide.map((o) => o.visible);
   for (const o of hide) o.visible = false;
   // the part fills the middle with a little of the goose round it, seen from where the view looks now
   const cam = camera.clone();
-  const subject = fittedObject ?? (accessoryObject?.visible ? accessoryPivot : null) ?? (ghost?.visible ? ghost : null);
+  const subject = fittedObject ?? (accessoryObject?.visible ? accessoryRoot : null) ?? (ghost?.visible ? ghost : null);
   if (subject) {
     const box = new THREE.Box3().setFromObject(subject);
     if (!box.isEmpty()) {
@@ -3573,6 +3753,129 @@ window.addEventListener('keydown', (e) => {
 updateLibraryButtons();
 if (isDesktop()) document.documentElement.classList.add('desktop');
 
+
+// ---------- the crop's controls and its sheet in the view ----------
+/** The crop as set, for a loaded accessory (not a garment) with Crop ticked. */
+function cropOptions(): Crop | undefined {
+  if (!$<HTMLInputElement>('crop-on').checked || modelUse === 'garment') return undefined;
+  return {
+    axis: $<HTMLSelectElement>('crop-axis').value as Crop['axis'],
+    at: Number($<HTMLInputElement>('crop-at').value) || 0,
+    tilt: [Number($<HTMLInputElement>('crop-tilt-a').value) || 0, Number($<HTMLInputElement>('crop-tilt-b').value) || 0],
+    keep: $<HTMLSelectElement>('crop-keep').value as Crop['keep'],
+  };
+}
+/** The cut's slider reaches across the model along its axis. */
+function updateCropRange(length: number) {
+  const max = String(Math.max(1, Math.ceil(length * 2) / 2));
+  for (const id of ['crop-at', 'crop-at-num']) $<HTMLInputElement>(id).max = max;
+  syncSlider('crop-at');
+}
+/** The Keep choices name the sides of the axis the cut runs across. */
+function cropKeepWords() {
+  const axis = $<HTMLSelectElement>('crop-axis').value;
+  const [hi, lo] = axis === 'z' ? ['the part above the cut', 'the part below the cut'] : axis === 'x' ? ['the right side (+X)', 'the left side (−X)'] : ['the back (+Y)', 'the front (−Y)'];
+  const keep = $<HTMLSelectElement>('crop-keep');
+  keep.options[0].textContent = hi;
+  keep.options[1].textContent = lo;
+}
+const cropOpen = () => $<HTMLInputElement>('crop-on').checked && ($('crop-details') as HTMLDetailsElement).open;
+/** The unsigned normal (toward the high side of the axis) of a crop's plane. */
+function cropNormal(c: Crop): THREE.Vector3 {
+  const i = 'xyz'.indexOf(c.axis), j = (i + 1) % 3, k = (i + 2) % 3;
+  const a = THREE.MathUtils.degToRad(c.tilt[0]), b = THREE.MathUtils.degToRad(c.tilt[1]);
+  const n = [0, 0, 0];
+  n[i] = Math.cos(a) * Math.cos(b); n[j] = Math.sin(a) * Math.cos(b); n[k] = Math.sin(b);
+  return new THREE.Vector3(...n);
+}
+/** Puts the sheet where the crop's fields say, from where the model was last cut. */
+function placeSheet() {
+  if (!lastCrop) return;
+  const c = cropOptions() ?? lastCrop.crop;
+  const p = new THREE.Vector3(...lastCrop.plane.point);
+  if (c.axis === lastCrop.crop.axis) p.setComponent('xyz'.indexOf(c.axis), p.getComponent('xyz'.indexOf(c.axis)) + c.at - lastCrop.crop.at);
+  const n = cropNormal(c).multiplyScalar(c.keep === 'high' ? 1 : -1);
+  cropSheet.position.copy(p);
+  cropSheet.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), n);
+  const size = lastCrop.plane.size * 1.1;
+  for (const ch of cropSheet.children) ch.scale.set(size, size, 1);
+}
+/** Shows the sheet, the part cut away and the arrow while the crop is ticked and open, on the model as placed. */
+function showCrop() {
+  const on = !!lastCrop && !!rawModel && !!accessoryObject && accessoryObject.visible && tab === 'accessory' && cropOpen();
+  if (!on) {
+    cropSheet.removeFromParent();
+    cropAway?.removeFromParent();
+    cropGizmo.detach();
+    return;
+  }
+  const obj = accessoryObject!;
+  if (cropSheet.parent !== obj) obj.add(cropSheet);
+  // the whole loaded model, where prepare put it, clipped to the part on the far side of the cut
+  if (!cropAway || cropAwayOf !== rawModel) {
+    cropAway?.removeFromParent();
+    cropAway?.geometry.dispose();
+    cropAway = new THREE.Mesh(toGeometry(fromManifold(rawModel!)), cropAwayMaterial);
+    cropAway.matrixAutoUpdate = false;
+    cropAwayOf = rawModel;
+  }
+  cropAway.matrix.fromArray(lastCrop!.transform);
+  if (cropAway.parent !== obj) obj.add(cropAway);
+  if (!cropGizmo.dragging) placeSheet();
+  if (cropGizmo.object !== cropSheet) cropGizmo.attach(cropSheet);
+}
+/** The clip follows the sheet every frame (the model moves with the placement). */
+function updateCropClip() {
+  if (!cropSheet.parent) return;
+  cropSheet.updateWorldMatrix(true, false);
+  const n = new THREE.Vector3(0, 0, 1).transformDirection(cropSheet.matrixWorld);
+  const p = new THREE.Vector3().setFromMatrixPosition(cropSheet.matrixWorld);
+  cropClip.setFromNormalAndCoplanarPoint(n.negate(), p);
+}
+{
+  const before = eachFrame;
+  eachFrame = () => { before?.(); updateCropClip(); };
+}
+cropGizmo.addEventListener('dragging-changed', (e) => {
+  const dragging = (e as unknown as { value: boolean }).value;
+  controls.enabled = !dragging;
+  if (!dragging) { puckAt = undefined; void applyPrepare(); } // let go: cut there
+});
+cropGizmo.addEventListener('objectChange', () => {
+  if (!lastCrop) return;
+  const c = cropOptions();
+  if (!c || c.axis !== lastCrop.crop.axis) return;
+  // how far the sheet went along the axis, from where the model was last cut
+  const n = cropNormal(c);
+  const i = 'xyz'.indexOf(c.axis);
+  const along = n.dot(cropSheet.position.clone().sub(new THREE.Vector3(...lastCrop.plane.point))) / (n.getComponent(i) || 1);
+  const max = Number($<HTMLInputElement>('crop-at').max);
+  $<HTMLInputElement>('crop-at').value = String(Math.max(0, Math.min(max, Math.round((lastCrop.crop.at + along) * 2) / 2)));
+  syncSlider('crop-at');
+});
+/** Crop ticked or turned to another axis: the cut starts a fifth of the way up the model, once its length is known. */
+async function startCrop() {
+  puckAt = undefined;
+  cropKeepWords();
+  $<HTMLInputElement>('crop-at').value = '0';
+  if ($<HTMLInputElement>('crop-on').checked) ($('crop-details') as HTMLDetailsElement).open = true;
+  await applyPrepare();
+  if (lastCrop && $<HTMLInputElement>('crop-on').checked) {
+    $<HTMLInputElement>('crop-at').value = String(Math.round(lastCrop.plane.length * 0.2 * 2) / 2);
+    syncSlider('crop-at');
+    await applyPrepare();
+  }
+  showCrop();
+}
+$<HTMLInputElement>('crop-on').onchange = () => { void startCrop(); };
+$<HTMLSelectElement>('crop-axis').onchange = () => { void startCrop(); };
+$<HTMLSelectElement>('crop-keep').onchange = () => { puckAt = undefined; void applyPrepare(); };
+for (const id of ['crop-at', 'crop-tilt-a', 'crop-tilt-b']) {
+  $<HTMLInputElement>(id).addEventListener('input', () => placeSheet());
+  for (const el of [$<HTMLInputElement>(id), $<HTMLInputElement>(`${id}-num`)]) el.addEventListener('change', () => { puckAt = undefined; void applyPrepare(); });
+}
+$('crop-details').addEventListener('toggle', () => showCrop());
+
 // small hook for the headless smoke test: where a world point lands on screen
 (window as unknown as { __goose: unknown }).__goose = {
   get profile() { return profile; },
@@ -3629,13 +3932,38 @@ if (isDesktop()) document.documentElement.classList.add('desktop');
   get camera() { return { position: camera.position.toArray(), target: controls.target.toArray() }; },
   modelOnScreen(dx: number, dy: number, dz: number) {
     // a point given in the model's own frame, as the view shows it
-    accessoryPivot.updateMatrixWorld(true);
-    const off = placement().offset;
-    const w = accessoryPivot.localToWorld(new THREE.Vector3(dx + off[0], dy + off[1], dz));
+    if (!accessoryObject) return [0, 0];
+    accessoryRoot.updateMatrixWorld(true);
+    const w = accessoryObject.localToWorld(new THREE.Vector3(dx, dy, dz));
     const v = w.project(camera);
     const rect = renderer.domElement.getBoundingClientRect();
     return [rect.left + ((v.x + 1) / 2) * rect.width, rect.top + ((1 - v.y) / 2) * rect.height];
   },
+  /** a point given in the model's own frame, in the world as the view shows it */
+  modelToWorld(dx: number, dy: number, dz: number) {
+    if (!accessoryObject) return [0, 0, 0];
+    accessoryRoot.updateMatrixWorld(true);
+    return accessoryObject.localToWorld(new THREE.Vector3(dx, dy, dz)).toArray();
+  },
+  /** the middle of the top of the plug in the world, as the view shows it (null without one) */
+  get plugTop() {
+    if (!plugObject || !accessoryMount) return null;
+    plugObject.updateMatrixWorld(true);
+    return new THREE.Vector3(0, 0, accessoryMount.boundingBox().max[2]).applyMatrix4(plugObject.matrixWorld).toArray();
+  },
+  get crop() { return lastCrop ? { ...lastCrop.plane, at: lastCrop.crop.at, shown: !!cropSheet.parent, arrow: cropGizmo.object === cropSheet } : null; },
+  /** the handle of the crop's arrow, or of the move or turn gizmo, under the pointer */
+  get handles() { return { crop: cropGizmo.axis, gizmo: gizmo.axis, mode: gizmo.object ? gizmo.mode : null }; },
+  /** the crop sheet's middle and a point along its arrow, in the world */
+  get cropArrow() {
+    if (!cropSheet.parent) return null;
+    cropSheet.updateWorldMatrix(true, false);
+    const p = new THREE.Vector3().setFromMatrixPosition(cropSheet.matrixWorld);
+    const n = new THREE.Vector3(0, 0, 1).transformDirection(cropSheet.matrixWorld);
+    return { at: p.toArray(), normal: n.toArray() };
+  },
+  /** the middle the free model moves and turns about, in the world */
+  get freeCentre() { freeFrame.updateMatrixWorld(true); return new THREE.Vector3().setFromMatrixPosition(freeFrame.matrixWorld).toArray(); },
   showRings(on: boolean) { showGizmo(on); },
   setPaintTool(t: string) { setPaintTool(t as PaintTool); },
   faceAt(x: number, y: number) { return faceAt(x, y); },
