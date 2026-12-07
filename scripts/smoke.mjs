@@ -71,6 +71,19 @@ await page.click('#fit');
 await page.waitForFunction(() => document.getElementById('fit-result').textContent.startsWith('Fitted'), null, { timeout: 120000 });
 console.log('3.', await page.locator('#fit-result').textContent());
 await page.screenshot({ path: join(out, '3-fitted.png') });
+// the pocket has a pointed roof by default (so it prints facing down without supports); unticked, its end is flat and it takes less
+if (!/pocket('s)? (has a pointed roof|pointed roof is cut)/.test(await page.locator('#fit-result').textContent())) throw new Error('no pointed roof on the pocket by default');
+const roofed = Number((await page.locator('#fit-result').textContent()).match(/→ (\d+)/)[1]);
+await page.evaluate(() => { for (const d of document.querySelectorAll('#accessory-controls details')) d.open = true; });
+await page.uncheck('#pocket-dome');
+await page.click('#fit');
+await page.waitForFunction(() => document.getElementById('fit-result').textContent.startsWith('Fitted'), null, { timeout: 120000 });
+const flatEnded = Number((await page.locator('#fit-result').textContent()).match(/→ (\d+)/)[1]);
+if (!(flatEnded > roofed) || /roof/.test(await page.locator('#fit-result').textContent())) throw new Error(`a flat-ended pocket left ${flatEnded} mm³, the roofed one ${roofed}`);
+console.log('3d. pocket roof:', roofed, 'mm³ with it,', flatEnded, 'without');
+await page.check('#pocket-dome');
+await page.click('#fit');
+await page.waitForFunction(() => document.getElementById('fit-result').textContent.startsWith('Fitted'), null, { timeout: 120000 });
 // a 10 x 3 magnet preset with crush ribs: the pocket is cut and the ribs stay, so a little more volume than the plain pocket
 const plain = Number((await page.locator('#fit-result').textContent()).match(/→ (\d+)/)[1]);
 await page.evaluate(() => { for (const d of document.querySelectorAll('#accessory-controls details')) d.open = true; });

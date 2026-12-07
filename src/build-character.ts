@@ -5,7 +5,7 @@
 // the slide-in print as 3MFs.
 //
 //   node src/build-character.ts otter|bear [source.stl] [--dir goose] [--painted <id>-painted.3mf] [--print <id>-slots.3mf]
-//                               [--style swept|flat] [--key side|upright] [--clear 0.15] [--key-clear 0.2] [--gap 1] [--parts dir]
+//                               [--no-dome] [--style swept|flat] [--key side|upright] [--clear 0.15] [--key-clear 0.2] [--gap 1] [--parts dir]
 
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -32,7 +32,8 @@ if (process.argv[1]?.endsWith('build-character.ts')) {
   const counts = c.materials.map((_, m) => paint.reduce((n, x) => n + (x === m ? 1 : 0), 0));
   console.log(`painted in ${((Date.now() - t) / 1000).toFixed(1)} s: ${c.materials.map((m, i) => `${m.name} ${counts[i]}`).join(', ')} triangles`);
   t = Date.now();
-  const built = await c.buildBody(source, paint);
+  // open pockets (the bear's paws) get pointed roofs unless --no-dome
+  const built = await c.buildBody(source, paint, undefined, { roof: !process.argv.includes('--no-dome') });
   // the app's files: the mesh with the seats cut, its colours (kept aligned with what the STL reads back as) and the fit profile
   const keep = survivesRoundTrip(built.mesh);
   const faceMaterial = built.faceMaterial.filter((_, i) => keep[i]);
