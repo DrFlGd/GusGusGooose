@@ -331,7 +331,7 @@
               </select>
             </div>
             <div data-for="shirt wrap">
-              <p id="cloth-rings" class="small muted">The two rings on the goose show the hem and the neck.</p>
+              <p id="cloth-rings" class="small muted">The two rings on the goose show the hem and the neck: drag their knobs or the sliders.</p>
           <div class="slider">
             <div class="slider-head"><span>Hem height</span><span class="val"><input type="number" id="cloth-hem-num" step="1" min="10" max="150" /><span class="unit">mm</span></span></div>
             <input type="range" id="cloth-hem" min="10" max="150" step="1" value="46" />
@@ -344,13 +344,21 @@
             <div id="fit-natural" data-for="natural">
               <div class="field"><span>Back</span>
                 <select id="nat-back">
+                  <option value="cover" selected>Covered: over the tail</option>
                   <option value="open">Open: tail comes out</option>
-                  <option value="cover">Covered: over the tail</option>
                 </select>
               </div>
               <div id="nat-push-row" class="field"><span>Ease the wall out by up to</span><span class="val"><input type="number" id="nat-push" min="0" step="0.5" value="4" /><span class="unit">mm</span></span></div>
               <div class="field"><span>Size</span><span class="val"><span class="unit">×</span><input type="number" id="nat-size" min="0.1" max="5" step="0.05" value="" placeholder="auto" /></span></div>
-              <div class="field"><span>Sits from</span><span class="val"><input type="number" id="nat-bottom" step="1" min="8" max="150" value="40" /><span class="unit">up to</span><input type="number" id="nat-top" step="1" min="20" max="175" value="124" /><span class="unit">mm</span></span></div>
+              <div class="slider">
+                <div class="slider-head"><span>Height range: bottom</span><span class="val"><input type="number" id="nat-bottom" step="1" min="8" max="150" value="40" /><span class="unit">mm</span></span></div>
+                <input type="range" id="nat-bottom-range" min="8" max="150" step="1" value="40" aria-label="Height range: bottom" />
+              </div>
+              <div class="slider" id="nat-top-slider">
+                <div class="slider-head"><span>Height range: top</span><span class="val"><input type="number" id="nat-top" step="1" min="20" max="175" value="124" /><span class="unit">mm</span></span></div>
+                <input type="range" id="nat-top-range" min="20" max="175" step="1" value="124" aria-label="Height range: top" />
+              </div>
+              <p id="nat-top-note" class="small muted hidden"></p>
               <div class="field"><span>Draw fabric in</span>
                 <select id="nat-draw">
                   <option value="none">No</option>
@@ -370,8 +378,8 @@
             <details class="help" data-for="natural">
               <summary>How the natural fit works</summary>
               <p class="muted small">The model keeps its own shape at one scale and stands with its collar round the neck. The goose is carved out of its inside, and the wall only moves where the goose would come through it. It is shown where it will stand.</p>
-              <p class="muted small"><b>Size and Sits from.</b> The bottom edge sits at the first height. Left on auto, the size is the largest that keeps the top edge under the second.</p>
-              <p class="muted small"><b>Back.</b> Open cuts the wall away where the back and tail come through, after easing it out by the amount given. Covered draws the wall out over them.</p>
+              <p class="muted small"><b>Size and Height range.</b> The two rings on the <span class="cw">goose</span> show the range: drag a ring's knob up or down, or use the sliders. The bottom edge sits on the lower ring. Left on auto, the size is the largest that keeps the top edge under the upper ring. With a size typed, the top follows from the size: the upper ring is dimmed and shows where the top edge lands.</p>
+              <p class="muted small"><b>Back.</b> Covered, the default, draws the wall out over the back and tail. Open cuts the wall away where they come through, after easing it out by the amount given.</p>
               <p class="muted small"><b>Draw fabric in.</b> A model cut for a deeper chest or a wider neck stands off the goose. Drawing it in moves the wall toward the body, to 1 mm off it, by no more than the limit. The collar closes on the neck too, so check that the head still goes through, or split the garment.</p>
               <p class="muted small"><b>Wall thickness</b> is the least wall kept over the goose.</p>
             </details>
@@ -509,6 +517,17 @@
             <button id="wrap-garment" class="primary" data-for="natural wrap" disabled title="Load a garment model first">Fit loaded model</button>
           </div>
           <p id="cloth-result" class="small"></p>
+          <div id="cloth-contact" class="contact hidden">
+            <div class="contact-row">
+              <label class="check"><input type="checkbox" id="cloth-contact-on" /> Show where it touches</label>
+              <div class="segmented contact-view" id="cloth-contact-view" role="tablist" aria-label="Show it on">
+                <button type="button" role="tab" data-v="garment" class="active" title="Colour the garment">Garment</button>
+                <button type="button" role="tab" data-v="body" title="Colour the body, the garment see-through">Body</button>
+              </div>
+            </div>
+            <p id="cloth-contact-legend" class="contact-legend small hidden"><span><i class="sw touch"></i>touching</span> <span><i class="sw close"></i>close</span></p>
+            <p id="cloth-contact-summary" class="small muted"></p>
+          </div>
           <p class="muted small" id="cloth-next">Export it on the right, or paint it on the Paint tab first.</p>
         </div>
       </section>
@@ -712,6 +731,10 @@
         <button type="button" class="cut-knob" data-k="move" title="Drag to slide the cut" aria-label="Slide the cut">↔</button>
         <button type="button" class="cut-knob" data-k="lean" title="Drag to lean the cut" aria-label="Lean the cut">⤡</button>
         <button type="button" class="cut-knob" data-k="turn" title="Drag to turn the cut" aria-label="Turn the cut">↻</button>
+      </div>
+      <div id="ring-knobs" class="hidden">
+        <button type="button" class="ring-knob lo" data-r="lo" title="Drag up or down" aria-label="Move the lower ring">↕</button>
+        <button type="button" class="ring-knob hi" data-r="hi" title="Drag up or down" aria-label="Move the upper ring">↕</button>
       </div>
       <div id="cut-view" class="cut-view hidden" role="dialog" aria-label="The cut, flat"></div>
       <p id="status" class="status">Loading…</p>
