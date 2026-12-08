@@ -913,10 +913,10 @@ async function naturalFitWork(garment: ManifoldT, goose: ManifoldT, opts: Natura
     }
     const draw = dilateBlur(low, K, N, kz, ka, false);
     // the straps are not held back by the outfit's top edge: over their first 4 mm they go over to a field smoothed less
-    // up and down, so a strap bends in from its foot and lies on the body all the way up (smoothed over 3 mm still: over
-    // 1 mm a strap creased where it turns over the shoulder)
+    // up and down, so a strap bends in from its foot and lies on the body all the way up (smoothed over 10 mm still: over
+    // 1 or 3 mm a strap creased or bent sharply where it turns over the shoulder)
     if (straps) {
-      const sharp = dilateBlur(low, K, N, Math.max(1, Math.round(3 / dz)), ka, false);
+      const sharp = dilateBlur(low, K, N, Math.max(1, Math.round(10 / dz)), ka, false);
       for (let k = 0; k < K; k++) {
         const w = step((seat.z[k] - place.strapsFrom) / 4);
         if (w > 0) for (let i = 0; i < N; i++) { const j = k * N + i; draw[j] += w * (sharp[j] - draw[j]); }
