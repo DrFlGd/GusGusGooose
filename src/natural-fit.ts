@@ -821,6 +821,23 @@ async function naturalFitWork(garment: ManifoldT, goose: ManifoldT, opts: Natura
     need[j] = capped ? Math.min(n, maxPush) : n;
     if (n > 0) { cells++; most = Math.max(most, n); }
   }
+  // With leg holes, what the belly needs just above the floor is carried down under it, easing to nothing at the hem:
+  // a front pushed out over the belly then hangs down from it, as fabric does, instead of tucking straight back in
+  // under the belly to a ledge with a point on it
+  if (place.legs) {
+    const kf = seat.z.findIndex((z) => z >= place.floorTop);
+    if (kf > 0) for (let i = 0; i < N; i++) {
+      let nf = 0;
+      for (let k = kf; k < Math.min(K, kf + Math.round(4 / dz)); k++) nf = Math.max(nf, need[k * N + i]);
+      if (nf <= 0) continue;
+      for (let k = 0; k < kf; k++) {
+        const j = k * N + i;
+        if (rOut[j] <= 0) continue;
+        const t = Math.min(1, Math.max(0, (seat.z[k] - zBot) / Math.max(1, place.floorTop - zBot)));
+        need[j] = Math.max(need[j], nf * t * (2 - t));
+      }
+    }
+  }
   const blur = opts.blur ?? 5;
   const filled = Array.from(rOut).filter((v) => v > 0).sort((a, b) => a - b);
   const rMed = filled[filled.length >> 1] ?? 30;
@@ -937,6 +954,7 @@ async function naturalFitWork(garment: ManifoldT, goose: ManifoldT, opts: Natura
   // (less than nothing where the wall is drawn in)
   const pushAt = (th: number, z: number) => bspline(push, K, N, Math.min(K - 1, Math.max(0, ((z - z0) / zSpan) * (K - 1))), (th / (Math.PI * 2)) * N);
   const holds = grips.filter((h) => h.keep);
+  const strapEase = (z: number) => { const c = Math.min(1, Math.max(0, (z - place.strapsFrom) / 4)); return c * c * (3 - 2 * c); };
   // the model as it stands before the push (angle, radius, height), kept for the patches that hold their shape
   const Q = holds.length ? new Float32Array(g.positions.length) : null;
   for (let v = 0; v < nv; v++) {
@@ -946,6 +964,15 @@ async function naturalFitWork(garment: ManifoldT, goose: ManifoldT, opts: Natura
     // a move inward is eased over a reach longer than the move itself, so nothing is carried through the axis
     const m = pushAt(th, z), d = m * Math.min(1, r / (m < 0 ? Math.max(rRef, -1.25 * m) : rRef));
     P[v * 3] = px + (r + d) * Math.cos(th); P[v * 3 + 1] = py + (r + d) * Math.sin(th); P[v * 3 + 2] = z;
+    // Straps drawn in move only toward the front or the back, never sideways: drawn in toward the axis, the two straps
+    // of the back closed in on each other where the back narrows. Moved along the way the goose faces, by the part of
+    // the draw that lies that way, they stay as far apart as they were made.
+    const ws = straps && d < 0 ? strapEase(z) : 0;
+    if (ws > 0) {
+      const a = d * Math.cos(th - front);
+      const qx = px + r * Math.cos(th) + a * Math.cos(front), qy = py + r * Math.sin(th) + a * Math.sin(front);
+      P[v * 3] += ws * (qx - P[v * 3]); P[v * 3 + 1] += ws * (qy - P[v * 3 + 1]);
+    }
     if (Q) { Q[v * 3] = th; Q[v * 3 + 1] = r; Q[v * 3 + 2] = z; }
   }
   // where each handle is now: on the model's outside where it was grabbed, slid and pushed with it
