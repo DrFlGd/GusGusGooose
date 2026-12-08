@@ -696,6 +696,27 @@ async function naturalFitWork(garment: ManifoldT, goose: ManifoldT, opts: Natura
     const moved = grips.filter((g) => g.up !== 0 || g.around !== 0).length, still = grips.length - moved;
     notes.push(`${moved} patch${moved === 1 ? '' : 'es'} slid along the body${still ? `, ${still} held where ${still === 1 ? 'it was' : 'they were'}` : ''}`);
   }
+  // Straps go over the shoulders beside the neck: where the model stands with its axis behind the neck (lined up with the
+  // legs, or shifted), the top of its straps is carried forward 60% of the way to the neck's centre, the more the higher
+  // up the strap, so its highest point comes forward toward the neck (all the way, the front of the strap turned up too
+  // tightly) and it runs down the back in a long slope
+  if (place.straps && place.strapsFrom < zTop - 2) {
+    const neck = standOf(goose), fx = Math.cos(front), fy = Math.sin(front);
+    const ahead = 0.6 * ((neck.nx - px) * fx + (neck.ny - py) * fy);
+    if (ahead > 1) {
+      // the move in the model's own frame: the goose's front turned back into it, and its millimetres into the model's
+      const mx = (Math.cos(front - turn) * ahead) / s, my = (Math.sin(front - turn) * ahead) / s, from = place.strapsFrom;
+      const ease = (z: number) => { const c = Math.min(1, Math.max(0, (z - from) / (zTop - from))); return c * c * (3 - 2 * c); };
+      refined = refined.warp((v: [number, number, number]) => {
+        const w = ease(Zof(v[2]));
+        if (w > 0) { v[0] += w * mx; v[1] += w * my; }
+      });
+      if (refined.status() === 'NoError') {
+        garment = refined;
+        notes.push(`carried the straps' tops ${ahead.toFixed(0)} mm forward, toward the neck`);
+      }
+    }
+  }
 
   // the goose about that axis: the drop-on seat from the garment's bottom to its top
   const dz = 1, N = 180;
