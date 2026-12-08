@@ -7,7 +7,7 @@
 //   node src/cli.ts shirt [--hem 46] [--neck 108] [--thickness 1.6] [--clearance 0.4] [--collar tilt|drop] [--collar-gap 1]
 //                         [--neckline v|scoop|crew --neckline-depth 14 --neckline-width 45] [--collar-height 0] [--fabric plain|ribbed|puffer --fabric-depth 0.4 --fabric-pitch 48]
 //                         [--buttons 0 --button-dia 3 --placket] [--hem-band 0] [--stripes 0] [--out shirt.stl]
-//   node src/cli.ts natural --garment hoodie.3mf [--size 0.9] [--bottom 40 --top 124] [--turn 0] [--back 0 --left 0] [--max-push 4] [--draw-in 25 --draw-where front|all --draw-ease 1] [--min-wall 1.2] [--clearance 0.4] [--plain from,to,factor] [--band 10,60] [--crop left,right,front,back] [--shift 2,-1] [--smooth-model 3] [--collar tilt|drop|back] [--collar-gap 3] [--neck-spread 4,20] [--neck-height 20] [--form-fit] [--split sides|front-back] [--split-move 6 --split-turn 10 --split-lean 12 --split-pads --split-sites "u,v;u,v"] [--handles "angle,height,size,up,around,keep;…"] [--blur 5] [--out hoodie.natural.stl]
+//   node src/cli.ts natural --garment hoodie.3mf [--size 0.9] [--bottom 40 --top 124] [--turn 0] [--back 0 --left 0] [--max-push 4] [--draw-in 25 --draw-where front|all --draw-ease 1] [--min-wall 1.2] [--clearance 0.4] [--plain from,to,factor] [--band 10,60] [--crop left,right,front,back] [--shift 2,-1] [--smooth-model 3] [--collar tilt|drop|back] [--collar-gap 3] [--neck-spread 4,20] [--neck-height 20] [--form-fit] [--leg-holes] [--straps auto|off] [--split sides|front-back] [--split-move 6 --split-turn 10 --split-lean 12 --split-pads --split-sites "u,v;u,v"] [--handles "angle,height,size,up,around,keep;…"] [--blur 5] [--out hoodie.natural.stl]
 //   node src/cli.ts wrap --garment sweater.3mf [--mode auto|shell|solid] [--keep-top 30] [--floor auto|0] [--turn 15] [--shift 2,-1] [--band 10,60] [--crop left,right,front,back] [--liner 1.2] [--smooth-model 3] [--no-repair --voxel 0.6] [--neck-spread 4 --neck-spread-height 15] [--axis-to-neck 1] [--split sides|front-back --form-fit --split-magnets 3 --split-magnet-dia 3 --split-magnet-thick 1 --split-move 0 --split-turn 0 --split-lean 0 --split-pads --split-sites "u,v;u,v"] [--hem 46 --neck 108 ...] [--out sweater.fitted.stl]
 //
 // `detect` finds the magnet voids in the goose and writes the fit profile.
@@ -18,6 +18,9 @@
 // `wrap` stretches a downloaded garment over the body and hollows it.
 // `natural` (prototype) keeps a downloaded garment's shape: scaled, stood on
 // the body, hollowed, and pushed out or opened only where the goose needs room.
+// With --leg-holes it closes under the belly with a hole round each leg (split
+// it front and back to wear it); a model with straps is sized by its body and
+// its straps laid on the body (--straps off leaves them as they are).
 
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { readStl, writeStl } from './stl-node.ts';
@@ -209,6 +212,7 @@ async function natural() {
     garmentCrop: arg('crop')?.split(',').map(Number) as [number, number, number, number] | undefined, garmentShift: arg('shift')?.split(',').map(Number) as [number, number] | undefined,
     smoothModel: num('smooth-model'), collar: arg('collar') as 'tilt' | 'drop' | 'back' | undefined, split: arg('split') as GarmentOptions['split'],
     collarGap: num('collar-gap'), neckSpread: arg('neck-spread') ? Number(arg('neck-spread')!.split(',')[0]) : undefined, neckSpreadHeight: arg('neck-spread')?.split(',')[1] ? Number(arg('neck-spread')!.split(',')[1]) : num('neck-height'), formFit: process.argv.includes('--form-fit'),
+    legHoles: process.argv.includes('--leg-holes'), straps: arg('straps') === 'off' ? 'off' : 'auto',
     splitMagnets: num('split-magnets'), splitMagnetDiameter: num('split-magnet-dia'), splitMagnetThickness: num('split-magnet-thick'),
     splitMove: num('split-move'), splitTurn: num('split-turn'), splitLean: num('split-lean'),
     splitPads: process.argv.includes('--split-pads'), splitSites: arg('split-sites')?.split(';').map((p) => p.split(',').map(Number) as [number, number]),

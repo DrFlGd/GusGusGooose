@@ -41,6 +41,8 @@ import { PaintState } from './paint.ts';
 import { faceIdMap } from './pick.ts';
 import { insidePolygon } from '../paint-fill.ts';
 import type { StampView } from '../paint-model.ts';
+import { contactColour, contactLevels, spreadNear, surfaceDistances, touchingArea, triangleGrid, type ContactLevels } from '../contact.ts';
+import type { ContactAnswer, ContactJob } from './contact-worker.ts';
 
 type V3 = [number, number, number];
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -374,6 +376,7 @@ function setGoose(mesh: IndexedMesh, faceMaterial: Uint8Array | null = null) {
     ? new THREE.Mesh(colouredGeometry(mesh, faceMaterial, gooseMaterials), gooseColouredMaterial)
     : new THREE.Mesh(toGeometry(mesh), gooseMaterial);
   scene.add(gooseObject);
+  applyContact();
 }
 
 const gooseColouredMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 });
@@ -1346,6 +1349,7 @@ function clearFitted() {
   if (ghost) ghost.visible = tab === 'clothing';
   updateExports();
   applyFocus();
+  applyContact();
 }
 
 /** Paint is open once there is something to paint: a fitted part or a garment, or an accessory, which entering Paint fits where it is. */
@@ -1391,6 +1395,7 @@ function showFitted(mesh: IndexedMesh, faceMaterial?: Uint8Array, keepPaint = fa
   updateClearButtons();
   updateExports();
   if (focusOn()) frameFitted();
+  applyContact();
 }
 
 let fitting = false;
@@ -2055,7 +2060,7 @@ function setTab(name: string) {
   $('editor-right').classList.toggle('hidden', !!lib);
   $('library-detail').classList.toggle('hidden', !lib);
   if (lib) void library.show();
-  guides.visible = name === 'clothing' && clothKind() !== 'natural';
+  guides.visible = ringsWanted();
   updateCutGuide();
   showSeam();
   if (name !== 'clothing') cutView.hide();
@@ -2071,6 +2076,7 @@ function setTab(name: string) {
   renderHandleMarks();
   if (name === 'clothing') { updateGuides(); wrapPreview(); } else { hideGhost(); if (name === 'accessory') updatePreview(); }
   applyFocus();
+  applyContact();
   // the print tab shows the slide-in build in place of the fitting character, without the accessory
   slotsGroup.visible = name === 'goose';
   accessoryPivot.visible = name !== 'goose';
@@ -2159,17 +2165,129 @@ for (const id of ['neck-height', 'neck-band-h', 'neck-thick', 'neck-clear', 'nec
 }
 
 // ---------- clothing ----------
-// two rings on the goose mark the hem and neck heights
+// two rings on the goose mark the hem and neck heights (a shirt, the wrap) or the height range (the natural fit)
 const guides = new THREE.Group();
 guides.visible = false;
 scene.add(guides);
-function ring(color: number): THREE.LineLoop {
+/** A ring: a thin tube along a closed loop (its points kept in userData.pts), drawn over what is in front of it. */
+type Ring = THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+function ringTube(pts: THREE.Vector3[]): THREE.BufferGeometry {
+  return new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, true, 'centripetal'), pts.length * 2, 0.7, 6, true);
+}
+function ring(color: number): Ring {
   const pts: THREE.Vector3[] = [];
   for (let i = 0; i < 96; i++) { const a = (i / 96) * Math.PI * 2; pts.push(new THREE.Vector3(Math.cos(a) * 72, Math.sin(a) * 72, 0)); }
-  return new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color }));
+  const r = new THREE.Mesh(ringTube(pts), new THREE.MeshBasicMaterial({ color, transparent: true, depthTest: false }));
+  r.renderOrder = 14;
+  r.userData.pts = pts;
+  return r;
 }
 const hemRing = ring(0xf2b84b), neckRing = ring(0x6fb1ff);
 guides.add(hemRing, neckRing);
+/** true while the contact map is shown in the view (the rings make way for it) */
+let contactShown = false;
+/** The rings show on the Clothing tab, except over the contact map. */
+const ringsWanted = () => tab === 'clothing' && !contactShown;
+/** the character's outline at a height, kept per mesh and half millimetre */
+const outlineCache = new WeakMap<IndexedMesh, Map<number, Float32Array | null>>();
+/**
+ * The character's outline at height `z`, 4 mm out from its section's convex outline: 96 points (x, y), or null
+ * where nothing of it is at that height.
+ */
+function gooseOutline(z: number): Float32Array | null {
+  if (!gooseMesh) return null;
+  let byZ = outlineCache.get(gooseMesh);
+  if (!byZ) outlineCache.set(gooseMesh, (byZ = new Map()));
+  const key = Math.round(z * 2) / 2;
+  if (byZ.has(key)) return byZ.get(key)!;
+  // where the mesh's edges cross the height
+  const P = gooseMesh.positions, T = gooseMesh.triangles, xs: number[] = [];
+  for (let t = 0; t < T.length; t += 3) for (let e = 0; e < 3; e++) {
+    const a = T[t + e] * 3, b = T[t + ((e + 1) % 3)] * 3, za = P[a + 2] - key, zb = P[b + 2] - key;
+    if ((za < 0) === (zb < 0)) continue;
+    const f = za / (za - zb);
+    xs.push(P[a] + f * (P[b] - P[a]), P[a + 1] + f * (P[b + 1] - P[a + 1]));
+  }
+  let loop: Float32Array | null = null;
+  if (xs.length >= 6) {
+    // the farthest crossing in each of 96 directions, pushed out along it: the convex outline, rounded off 4 mm out
+    const N = 96, OUT = 4;
+    loop = new Float32Array(N * 2);
+    for (let k = 0; k < N; k++) {
+      const ux = Math.cos((k / N) * Math.PI * 2), uy = Math.sin((k / N) * Math.PI * 2);
+      let best = -Infinity, bx = 0, by = 0;
+      for (let i = 0; i < xs.length; i += 2) { const d = xs[i] * ux + xs[i + 1] * uy; if (d > best) { best = d; bx = xs[i]; by = xs[i + 1]; } }
+      loop[k * 2] = bx + OUT * ux; loop[k * 2 + 1] = by + OUT * uy;
+    }
+  }
+  if (byZ.size > 600) byZ.clear();
+  byZ.set(key, loop);
+  return loop;
+}
+/** Puts a ring at height `z`, shaped to the character there; a dimmed ring only shows where something lands. */
+function placeRing(r: Ring, z: number, dim = false) {
+  r.position.set(0, 0, z);
+  const key = Math.round(z * 2) / 2;
+  if (r.userData.key !== key || r.userData.mesh !== gooseMesh) {
+    r.userData.key = key;
+    r.userData.mesh = gooseMesh;
+    const loop = gooseOutline(z), pts: THREE.Vector3[] = [];
+    if (loop) for (let k = 0; k < loop.length; k += 2) pts.push(new THREE.Vector3(loop[k], loop[k + 1], 0));
+    else {
+      // above or below the character: a small circle on its middle
+      const bb = gooseObject?.geometry.boundingBox ?? gooseObject?.geometry.computeBoundingBox() ?? gooseObject?.geometry.boundingBox;
+      const cx = bb ? (bb.min.x + bb.max.x) / 2 : 115, cy = bb ? (bb.min.y + bb.max.y) / 2 : 140;
+      for (let i = 0; i < 96; i++) { const a = (i / 96) * Math.PI * 2; pts.push(new THREE.Vector3(cx + Math.cos(a) * 20, cy + Math.sin(a) * 20, 0)); }
+    }
+    r.geometry.dispose();
+    r.geometry = ringTube(pts);
+    r.userData.pts = pts;
+  }
+  r.material.opacity = dim ? 0.3 : 0.9;
+  r.userData.dim = dim;
+}
+/** Where the rings are: the hem and neck, or the natural fit's height range (the top where the model's size puts it, when a size is typed). */
+function updateRings() {
+  const kind = clothKind();
+  let lo: number, hi: number | null, dim = false, note = '';
+  if (kind === 'natural') {
+    const b = boxNumber('nat-bottom'), t = boxNumber('nat-top'), size = boxNumber('nat-size');
+    lo = Number.isFinite(b) ? b : 40;
+    hi = Number.isFinite(t) ? t : 124;
+    const legs = $<HTMLInputElement>('nat-leg-holes').checked && $<HTMLInputElement>('nat-leg-align').checked && accessoryManifold && gooseManifold ? frameNow() : null;
+    if (legs?.legsAligned) {
+      // lined up with the goose's legs: the model stands by them, and the rings only show where it lands
+      [lo, hi] = legs.span;
+      dim = true;
+      note = `Lined up with the goose's legs, it sits from ${lo.toFixed(0)} to ${hi.toFixed(0)} mm. Untick Line its legs up to use the height range.`;
+    } else if (Number.isFinite(size)) {
+      dim = true;
+      if (accessoryManifold && gooseManifold) {
+        hi = frameNow().span[1];
+        note = `Size ×${size} puts the top edge at ${hi.toFixed(0)} mm. Clear Size to use the top again.`;
+      } else { hi = null; note = 'With a size typed, the top follows from the size.'; }
+    }
+  } else {
+    const o = garmentOptions();
+    lo = o.hem!; hi = o.neck!;
+  }
+  placeRing(hemRing, lo, kind === 'natural' && dim && note.startsWith('Lined'));
+  neckRing.visible = hi !== null;
+  if (hi !== null) placeRing(neckRing, hi, dim);
+  $('nat-top-slider').classList.toggle('dim', dim);
+  const n = $('nat-top-note');
+  n.textContent = note;
+  n.classList.toggle('hidden', !note);
+}
+/** The height range's sliders follow its number boxes, which keep the ids nat-bottom and nat-top (saved builds hold them). */
+const NAT_RANGE: [string, string][] = [['nat-bottom', 'nat-bottom-range'], ['nat-top', 'nat-top-range']];
+function syncNatRange() {
+  for (const [box, range] of NAT_RANGE) {
+    const v = boxNumber(box), r = $<HTMLInputElement>(range);
+    if (Number.isFinite(v)) r.value = String(v);
+    fillRange(r);
+  }
+}
 function garmentOptions(): Partial<WrapOptions> {
   const num = (id: string) => { const v = boxNumber(id); return Number.isFinite(v) ? v : 0; };
   return {
@@ -2208,6 +2326,7 @@ function naturalOptions(): NaturalOptions {
     turn: o.garmentTurn, garmentShift: o.garmentShift, garmentBand: o.garmentBand, garmentCrop: o.garmentCrop, smoothModel: o.smoothModel,
     clearance: o.clearance, minWall: Math.max(0.4, o.thickness ?? 1.2), collar: o.collar,
     collarGap: o.collarGap, neckSpread: o.neckSpread, neckSpreadHeight: o.neckSpreadHeight, formFit: o.formFit,
+    legHoles: $<HTMLInputElement>('nat-leg-holes').checked, legAlign: $<HTMLInputElement>('nat-leg-align').checked, straps: $<HTMLSelectElement>('nat-straps').value === 'off' ? 'off' : 'auto',
     split: o.split, splitMagnets: o.splitMagnets, splitMagnetDiameter: o.splitMagnetDiameter, splitMagnetThickness: o.splitMagnetThickness,
     splitMove: o.splitMove, splitTurn: o.splitTurn, splitLean: o.splitLean, splitPads: o.splitPads, splitSites: o.splitSites,
     tags: o.tags, handles: readHandles(),
@@ -2220,6 +2339,7 @@ function updateFitControls() {
   $('fit-wrap').classList.toggle('hidden', natural);
   $('nat-push-row').classList.toggle('hidden', $<HTMLSelectElement>('nat-back').value === 'cover');
   $('nat-draw-row').classList.toggle('hidden', $<HTMLSelectElement>('nat-draw').value === 'none');
+  $('nat-leg-align-row').classList.toggle('hidden', !$<HTMLInputElement>('nat-leg-holes').checked);
   if (!natural) setGrabMode(false);
   updateClothPanel();
   renderHandleList();
@@ -2243,8 +2363,9 @@ function updateClothPanel() {
   for (const b of groups) { b.classList.toggle('active', b.dataset.group === clothGroup); b.setAttribute('aria-selected', String(b.dataset.group === clothGroup)); }
   for (const g of panel.querySelectorAll<HTMLElement>('.cloth-group')) g.classList.toggle('active', g.dataset.group === clothGroup);
   $('cloth-split-fields').classList.toggle('hidden', $<HTMLSelectElement>('cloth-split').value === 'none');
-  // the hem and neck rings are a shirt's and the wrap's; a model fitted naturally stands by its own settings
-  guides.visible = tab === 'clothing' && kind !== 'natural';
+  // the rings show the hem and neck of a shirt or the wrap, and the height range of the natural fit
+  guides.visible = ringsWanted();
+  updateRings();
 }
 function setClothMode(mode: 'shirt' | 'model') {
   if (mode === clothMode) return;
@@ -2261,6 +2382,7 @@ for (const b of $('cloth-mode').querySelectorAll<HTMLButtonElement>('button')) b
 for (const b of $('cloth-groups').querySelectorAll<HTMLButtonElement>('button')) b.onclick = () => showClothGroup(b.dataset.group!);
 $('cloth-split').addEventListener('change', updateClothPanel);
 $('nat-draw').addEventListener('change', updateFitControls);
+for (const id of ['nat-leg-holes', 'nat-leg-align', 'nat-straps']) $(id).addEventListener('change', () => { updateFitControls(); wrapPreview(); updateRings(); });
 
 /** where the loaded model stands for the natural fit, kept per model and placing (see `frameNow`) */
 let frameCount = 0;
@@ -2271,7 +2393,7 @@ let frameMemo: { garment: ManifoldT; goose: ManifoldT; key: string; frame: Retur
  */
 function frameNow() {
   const n = naturalOptions();
-  const key = JSON.stringify([n.bottom, n.top, n.size, n.turn, n.garmentShift, n.garmentBand, n.garmentCrop, n.plain]);
+  const key = JSON.stringify([n.bottom, n.top, n.size, n.turn, n.garmentShift, n.garmentBand, n.garmentCrop, n.plain, n.legHoles, n.legAlign, n.straps, n.clearance, n.minWall]);
   if (!frameMemo || frameMemo.garment !== accessoryManifold || frameMemo.goose !== gooseManifold || frameMemo.key !== key) {
     frameMemo = { garment: accessoryManifold!, goose: gooseManifold, key, frame: naturalFrame(accessoryManifold!, gooseManifold, n) };
     frameCount++;
@@ -2582,6 +2704,8 @@ function wrapPreview() {
   if (accessoryObject) accessoryObject.visible = false;
   const o = garmentOptions();
   const natural = clothFit() === 'natural';
+  // with a size typed, the top ring shows where this model's top edge lands
+  if (natural && Number.isFinite(boxNumber('nat-size'))) updateRings();
   if (!natural && o.neck! <= o.hem!) return;
   const key = natural ? 'natural' : [o.hem, o.neck, o.axisToNeck, o.clearance, o.collar, o.smooth, o.frontOffset, o.neckSpread, o.neckSpreadHeight].join('/');
   if (!natural && key !== cavityKey) {
@@ -2614,16 +2738,152 @@ for (const id of ['wrap-turn', 'wrap-dx', 'wrap-dy', 'wrap-band-lo', 'wrap-band-
 for (const id of ['cloth-fit', 'nat-back']) $<HTMLSelectElement>(id).addEventListener('change', () => { updateFitControls(); wrapPreview(); });
 updateFitControls();
 function updateGuides() {
-  const o = garmentOptions();
   syncSlider('cloth-hem');
   syncSlider('cloth-neck');
-  const bb = gooseMesh ? gooseObject.geometry.boundingBox ?? gooseObject.geometry.computeBoundingBox() ?? gooseObject.geometry.boundingBox : null;
-  const cx = bb ? (bb.min.x + bb.max.x) / 2 : 115, cy = bb ? (bb.min.y + bb.max.y) / 2 : 140;
-  hemRing.position.set(cx, cy, o.hem!);
-  neckRing.position.set(cx, cy, o.neck!);
+  syncNatRange();
+  updateRings();
   updateCutGuide();
 }
 for (const id of ['cloth-hem', 'cloth-neck']) $<HTMLInputElement>(id).oninput = updateGuides;
+// the height range: a slider moves its number box (whose own handlers move the ghost), and the box moves the slider and the ring
+for (const [boxId, rangeId] of NAT_RANGE) {
+  const box = $<HTMLInputElement>(boxId), range = $<HTMLInputElement>(rangeId);
+  range.addEventListener('input', () => { box.value = range.value; box.dispatchEvent(new Event('input', { bubbles: true })); });
+  range.addEventListener('change', () => box.dispatchEvent(new Event('change', { bubbles: true })));
+  for (const ev of ['input', 'change']) box.addEventListener(ev, updateGuides);
+}
+for (const ev of ['input', 'change']) $('nat-size').addEventListener(ev, updateGuides);
+
+// ---------- the rings' knobs: drag a ring, or its knob, up or down the character ----------
+const ringKnobBox = $('ring-knobs');
+const ringKnobs = [...ringKnobBox.querySelectorAll<HTMLButtonElement>('.ring-knob')];
+const ringOf = (r: string) => (r === 'lo' ? hemRing : neckRing);
+/** The field a ring's height is kept in, for what is being made: the range for a shirt or the wrap, the number box for the natural fit. */
+function ringField(r: string): HTMLInputElement {
+  if (clothKind() === 'natural') return $<HTMLInputElement>(r === 'lo' ? 'nat-bottom' : 'nat-top');
+  return $<HTMLInputElement>(r === 'lo' ? 'cloth-hem' : 'cloth-neck');
+}
+const ringWords = (r: string, v: number) => `${clothKind() === 'natural' ? (r === 'lo' ? 'Bottom' : 'Top') : r === 'lo' ? 'Hem' : 'Neck'} ${v} mm`;
+/** A ring can be dragged when it shows and holds its own height (not the top the size sets). */
+const ringLive = (r: Ring) => guides.visible && r.visible && !r.userData.dim;
+const ringPoint = new THREE.Vector3();
+/** The ring's point farthest left on the screen, where its knob goes, with its place on the screen. */
+function ringKnobAt(r: Ring): { at: THREE.Vector3; px: [number, number] } | null {
+  const pts = r.userData.pts as THREE.Vector3[];
+  let best: { at: THREE.Vector3; px: [number, number] } | null = null;
+  for (let i = 0; i < pts.length; i += 2) {
+    ringPoint.set(pts[i].x, pts[i].y, r.position.z);
+    const px = onStage(ringPoint);
+    if (px && (!best || px[0] < best.px[0])) best = { at: ringPoint.clone(), px };
+  }
+  return best;
+}
+function placeRingKnobs() {
+  const on = guides.visible && tab === 'clothing' && !garmentBusy;
+  ringKnobBox.classList.toggle('hidden', !on);
+  if (!on) return;
+  for (const b of ringKnobs) {
+    const r = ringOf(b.dataset.r!);
+    const k = ringLive(r) ? ringKnobAt(r) : null;
+    b.classList.toggle('off', !k);
+    if (k) b.style.transform = `translate(${k.px[0].toFixed(1)}px, ${k.px[1].toFixed(1)}px)`;
+  }
+}
+/** The ring within 7 pixels of a point of the view (pixels from its top left), with the point of it nearest. */
+function ringNear(x: number, y: number): { r: string; at: THREE.Vector3 } | null {
+  let best: { r: string; at: THREE.Vector3 } | null = null, bestD = 7;
+  for (const r of ['lo', 'hi']) {
+    const ring = ringOf(r);
+    if (!ringLive(ring)) continue;
+    const pts = ring.userData.pts as THREE.Vector3[];
+    let prev: [number, number] | null = null;
+    for (let i = 0; i <= pts.length; i++) {
+      ringPoint.set(pts[i % pts.length].x, pts[i % pts.length].y, ring.position.z);
+      const p = onStage(ringPoint);
+      if (p && prev) {
+        const dx = p[0] - prev[0], dy = p[1] - prev[1], l = dx * dx + dy * dy;
+        const t = l ? Math.max(0, Math.min(1, ((x - prev[0]) * dx + (y - prev[1]) * dy) / l)) : 0;
+        const d = Math.hypot(prev[0] + t * dx - x, prev[1] + t * dy - y);
+        if (d < bestD) { bestD = d; best = { r, at: ringPoint.clone() }; }
+      }
+      prev = p;
+    }
+  }
+  return best;
+}
+let ringDrag: { r: string; x: number; y: number; start: number; per: [number, number]; knob: HTMLButtonElement | null } | null = null;
+/** Starts dragging a ring from a point of it; false when it cannot be dragged as the view looks at it. */
+function startRingDrag(r: string, at: THREE.Vector3, x: number, y: number, knob: HTMLButtonElement | null): boolean {
+  const a = onStage(at), u = onStage(at.clone().add(new THREE.Vector3(0, 0, 10)));
+  if (!a || !u) return false;
+  // how a millimetre up runs on the screen
+  const per: [number, number] = [(u[0] - a[0]) / 10, (u[1] - a[1]) / 10];
+  if (Math.hypot(...per) < 0.25) { status('Turn the view to see the rings from the side, then drag them up or down.'); return false; }
+  ringDrag = { r, x, y, start: Math.round(ringOf(r).position.z), per, knob };
+  controls.enabled = false;
+  knob?.classList.add('dragging');
+  return true;
+}
+function moveRingDrag(e: PointerEvent) {
+  if (!ringDrag) return;
+  const { r, start, per } = ringDrag;
+  const up = ((e.clientX - ringDrag.x) * per[0] + (e.clientY - ringDrag.y) * per[1]) / (per[0] * per[0] + per[1] * per[1]);
+  const field = ringField(r), other = ringOf(r === 'lo' ? 'hi' : 'lo');
+  // the bottom stays 10 mm under the top (when the top holds its own height), and the top 10 mm over the bottom
+  let lo = Number(field.min), hi = Number(field.max);
+  if (r === 'lo' && other.visible && !other.userData.dim) hi = Math.min(hi, Math.round(other.position.z) - 10);
+  if (r === 'hi') lo = Math.max(lo, Math.round(other.position.z) + 10);
+  const v = Math.min(hi, Math.max(lo, Math.round(start + up)));
+  if (String(v) !== field.value) { field.value = String(v); field.dispatchEvent(new Event('input', { bubbles: true })); }
+  handleTip.textContent = ringWords(r, v);
+  handleTip.style.left = `${e.clientX + 16}px`;
+  handleTip.style.top = `${e.clientY - 12}px`;
+  handleTip.classList.remove('hidden');
+}
+function endRingDrag() {
+  if (!ringDrag) return;
+  const { r, knob } = ringDrag;
+  ringDrag = null;
+  controls.enabled = true;
+  knob?.classList.remove('dragging');
+  handleTip.classList.add('hidden');
+  const field = ringField(r);
+  field.dispatchEvent(new Event('change', { bubbles: true }));
+  status(`${ringWords(r, Number(field.value))}.${fittedObject ? ` Press ${clothKind() === 'shirt' ? 'Make shirt' : 'Fit loaded model'} to make it there.` : ''}`);
+}
+for (const b of ringKnobs) {
+  b.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    const r = b.dataset.r!, k = ringKnobAt(ringOf(r));
+    if (!k) return;
+    e.preventDefault();
+    if (!startRingDrag(r, k.at, e.clientX, e.clientY, b)) return;
+    b.setPointerCapture(e.pointerId);
+  });
+  b.addEventListener('pointermove', (e) => { if (ringDrag?.knob === b) moveRingDrag(e); });
+  b.addEventListener('pointerup', () => { if (ringDrag?.knob === b) endRingDrag(); });
+  b.addEventListener('pointercancel', () => { if (ringDrag?.knob === b) endRingDrag(); });
+}
+// the ring itself: under the cursor it shows it can be dragged, and a drag on it moves it (before the view turns: this runs first)
+const viewXY = (e: PointerEvent): [number, number] => { const rect = renderer.domElement.getBoundingClientRect(); return [e.clientX - rect.left, e.clientY - rect.top]; };
+const ringsInPlay = () => tab === 'clothing' && guides.visible && !grabMode && !garmentBusy && !handleDrag && !knobDrag;
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || !ringsInPlay()) return;
+  const hit = ringNear(...viewXY(e));
+  if (!hit || !startRingDrag(hit.r, hit.at, e.clientX, e.clientY, null)) return;
+  // the view does not turn, and nothing else takes this press
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  renderer.domElement.setPointerCapture(e.pointerId);
+}, { capture: true });
+let ringHover = false;
+renderer.domElement.addEventListener('pointermove', (e) => {
+  if (ringDrag && !ringDrag.knob) { moveRingDrag(e); return; }
+  if (e.buttons || !ringsInPlay()) { if (ringHover && !grabMode) renderer.domElement.style.cursor = ''; ringHover = false; return; }
+  const over = !!ringNear(...viewXY(e));
+  if (over !== ringHover) { ringHover = over; renderer.domElement.style.cursor = over ? 'ns-resize' : ''; }
+});
+for (const ev of ['pointerup', 'pointercancel']) renderer.domElement.addEventListener(ev, () => { if (ringDrag && !ringDrag.knob) endRingDrag(); });
 
 // ---------- the cut of a split garment: a sheet in the view with knobs to place it, the seam on the garment, the cut laid flat ----------
 const cutGuide = new THREE.Group();
@@ -2742,7 +3002,7 @@ function placeKnobs() {
     if (at) b.style.transform = `translate(${at[0].toFixed(1)}px, ${at[1].toFixed(1)}px)`;
   }
 }
-eachFrame = placeKnobs;
+eachFrame = () => { placeKnobs(); placeRingKnobs(); };
 let knobDrag: { k: string; b: HTMLButtonElement; id: string; x: number; y: number; start: number; per: [number, number]; arm: number } | null = null;
 const knobWords = (k: string, v: number) => (k === 'move' ? `Move ${v} mm` : k === 'lean' ? `Lean ${v}°` : `Turn ${v}°`);
 for (const b of knobs) {
@@ -2963,8 +3223,10 @@ async function makeGarment(kind: 'shirt' | 'wrap') {
     const fit = natural ? await naturalFit(accessoryManifold!, gooseManifold, naturalOptions()) : null;
     const g = fit ? { ...fit, warnings: fit.notes } : kind === 'shirt' ? await contourGarment(gooseManifold, o) : await wrapGarment(accessoryManifold!, gooseManifold, o);
     clearFitted();
+    contactClearance = o.clearance ?? 0.4;
     showFitted(g.mesh, g.faceMaterial);
     garmentKind = kind;
+    applyContact();
     takeCut(g.recut, g.parts?.length === 2 ? g.splitPlane : undefined, o, g.warnings);
     handleMarks = fit?.handles ?? null;
     fittedHandleKey = handlesNow;
@@ -2997,6 +3259,196 @@ let garmentKind: 'shirt' | 'wrap' | null = null;
 let garmentSplit: SplitPlane | null = null;
 $('make-shirt').onclick = () => { makeGarment('shirt'); };
 $('wrap-garment').onclick = () => { makeGarment('wrap'); };
+
+// ---------- where the garment touches the body: a contact map on the garment, or on the body under it ----------
+// Measured once per garment shown (in a worker: a large garment takes a second or two), and drawn by meshes of its
+// own hung under the garment and the character, so the paint's meshes and materials are never touched: they are only
+// hidden, or the garment made see-through, while the map shows.
+/** the clearance the garment shown was made with: touching is within it and a quarter millimetre */
+let contactClearance = 0.4;
+/** what was measured for the garment shown: each of its vertices' distance to the body (carried through its wall), and each of the body's to it (Infinity past the limit) */
+let contact: { mesh: IndexedMesh; goose: IndexedMesh; garment: Float32Array; body: Float32Array; ms: number; levels: ContactLevels; summary: string; touching: number } | null = null;
+let contactSerial = 0, contactBusy = false;
+let contactView: 'garment' | 'body' = 'garment';
+let contactWorker: Worker | null = null;
+let contactGarment: THREE.Mesh | null = null, contactBody: THREE.Mesh | null = null;
+const contactHidden = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
+const contactMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, flatShading: true });
+const contactBodyMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 });
+const seeThroughMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, transparent: true, opacity: 0.16, depthWrite: false });
+
+/** A garment is shown that the map is for (not a fitted accessory). */
+const contactFor = () => !!paint && !fitted && !!garmentKind && !!fittedObject;
+const contactOn = () => $<HTMLInputElement>('cloth-contact-on').checked;
+
+/** Each vertex's distance to the other surface, in the worker; on this thread a piece at a time when there is no worker. */
+async function measureDistances(id: number, mesh: IndexedMesh, goose: IndexedMesh, maxDist: number, through: number): Promise<ContactAnswer> {
+  // the worker gets copies, given to it outright
+  const copy = (m: IndexedMesh) => ({ positions: m.positions.slice(), triangles: m.triangles.slice() });
+  try {
+    contactWorker ??= new Worker(new URL('./contact-worker.ts', import.meta.url), { type: 'module' });
+    const w = contactWorker, job: ContactJob = { id, maxDist, through, garment: copy(mesh), body: copy(goose) };
+    return await new Promise<ContactAnswer>((resolve, reject) => {
+      const done = (e: MessageEvent<ContactAnswer>) => { if (e.data.id !== job.id) return; w.removeEventListener('message', done); w.removeEventListener('error', fail); resolve(e.data); };
+      const fail = (e: ErrorEvent) => { w.removeEventListener('message', done); w.removeEventListener('error', fail); reject(new Error(e.message || 'the worker failed')); };
+      w.addEventListener('message', done);
+      w.addEventListener('error', fail);
+      w.postMessage(job, [job.garment.positions.buffer, job.garment.triangles.buffer, job.body.positions.buffer, job.body.triangles.buffer]);
+    });
+  } catch {
+    contactWorker?.terminate();
+    contactWorker = null;
+    const t0 = performance.now(), STEP = 40000;
+    const run = async (pts: Float32Array, other: IndexedMesh) => {
+      const g = triangleGrid(other, 2), out = new Float32Array(pts.length / 3);
+      for (let i = 0; i < out.length; i += STEP) { surfaceDistances(pts, g, maxDist, out, i, Math.min(out.length, i + STEP)); await new Promise((r) => setTimeout(r, 0)); }
+      return out;
+    };
+    const garment = await run(mesh.positions, goose), body = await run(goose.positions, mesh);
+    return { id, garment, shown: spreadNear(mesh.positions, garment, through), body, ms: performance.now() - t0 };
+  }
+}
+
+/** The height the neck starts at: the lowest above the body where the character is under 52 mm across. */
+const neckFromCache = new WeakMap<IndexedMesh, number>();
+function neckFrom(): number {
+  let z = neckFromCache.get(gooseMesh);
+  if (z !== undefined) return z;
+  z = 100;
+  for (let h = 70; h <= 150; h += 2) {
+    const loop = gooseOutline(h);
+    if (!loop) continue;
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (let k = 0; k < loop.length; k += 2) { x0 = Math.min(x0, loop[k]); x1 = Math.max(x1, loop[k]); y0 = Math.min(y0, loop[k + 1]); y1 = Math.max(y1, loop[k + 1]); }
+    if (Math.max(x1 - x0, y1 - y0) - 8 < 52) { z = h; break; } // the outline is 4 mm out all round
+  }
+  neckFromCache.set(gooseMesh, z);
+  return z;
+}
+const REGIONS = ['the chest', 'the left side', 'the back', 'the right side', 'the front of the neck', 'the left of the neck', 'the back of the neck', 'the right of the neck'];
+/**
+ * What the map says in words: how much of the body the garment touches, and where most. It is measured on the body,
+ * whose triangles are small: a coarse garment's big triangles can rest on it between corners that are farther off.
+ */
+function contactSummary(mesh: IndexedMesh, dist: Float32Array, levels: ContactLevels): { text: string; touching: number } {
+  const frame = garmentCut?.frame;
+  const neck = neckFrom();
+  // which quarter round the body (front, the goose's left, back, its right) and whether on the neck
+  const binOf = frame ? (x: number, y: number, z: number) => {
+    let a = Math.atan2(y - frame.centre[1], x - frame.centre[0]) - frame.front;
+    a -= Math.PI * 2 * Math.round(a / (Math.PI * 2));
+    const quarter = ((Math.round(a / (Math.PI / 2)) % 4) + 4) % 4;
+    return quarter + (z >= neck ? 4 : 0);
+  } : undefined;
+  const touch = touchingArea(mesh, dist, levels.touch, binOf, 8), close = touchingArea(mesh, dist, levels.close);
+  const cm2 = (a: number) => (a / 100 >= 10 ? (a / 100).toFixed(0) : (a / 100).toFixed(1));
+  if (touch.area < 1) return { text: `It does not touch the body anywhere (nothing within ${levels.touch.toFixed(2)} mm). ${cm2(close.area)} cm² is within ${levels.close.toFixed(1)} mm.`, touching: 0 };
+  const where = [...touch.bins].map((a, i) => ({ a, i })).filter((b) => b.a >= 0.15 * touch.area).sort((p, q) => q.a - p.a).slice(0, 3).map((b) => REGIONS[b.i]);
+  const list = where.length > 1 ? `${where.slice(0, -1).join(', ')} and ${where.at(-1)}` : where[0] ?? '';
+  return { text: `Touches the body over ${cm2(touch.area)} cm²${list ? `, mostly ${list}` : ''}; within ${levels.close.toFixed(1)} mm over ${cm2(close.area)} cm².`, touching: touch.area };
+}
+
+/** Measures the garment shown against the body, then shows the map (when it is still wanted). */
+async function measureContact() {
+  if (!contactFor() || contactBusy) return;
+  const mesh = paint!.mesh, goose = gooseMesh, serial = ++contactSerial;
+  const levels = contactLevels(contactClearance);
+  contactBusy = true;
+  $('cloth-contact-summary').textContent = 'Measuring where it touches…';
+  try {
+    const t0 = performance.now();
+    // the outside shows what its inside touches, through a wall up to 4 mm thick (or the wall asked for, when thicker)
+    const answer = await measureDistances(serial, mesh, goose, levels.close + 0.25, Math.max(4, (boxNumber('cloth-thick') || 0) + 1));
+    if (answer.error) throw new Error(answer.error);
+    if (serial !== contactSerial || !paint || paint.mesh !== mesh || gooseMesh !== goose) return; // the garment changed meanwhile
+    const { text, touching } = contactSummary(goose, answer.body, levels);
+    contact = { mesh, goose, garment: answer.shown, body: answer.body, ms: performance.now() - t0, levels, summary: text, touching };
+    status(`Contact measured in ${(contact.ms / 1000).toFixed(1)} s. ${text}`);
+  } catch (err) {
+    status(`Could not measure where it touches: ${(err as Error).message}`);
+    $<HTMLInputElement>('cloth-contact-on').checked = false;
+  } finally {
+    contactBusy = false;
+    applyContact();
+  }
+}
+
+/** Colours a mesh's vertices by the map over their own colours. */
+function contactGeometry(mesh: IndexedMesh, dist: Float32Array, levels: ContactLevels, base: Float32Array, smooth: boolean): THREE.BufferGeometry {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(mesh.positions, 3));
+  g.setIndex(new THREE.BufferAttribute(mesh.triangles, 1));
+  if (smooth) g.computeVertexNormals();
+  const col = new Float32Array(mesh.positions.length), c = [0, 0, 0], b: [number, number, number] = [0, 0, 0];
+  for (let v = 0; v < dist.length; v++) {
+    b[0] = base[v * 3]; b[1] = base[v * 3 + 1]; b[2] = base[v * 3 + 2];
+    contactColour(dist[v], levels, b, c);
+    col[v * 3] = c[0]; col[v * 3 + 1] = c[1]; col[v * 3 + 2] = c[2];
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  return g;
+}
+/** Each vertex in the colour of a face it is on. */
+function vertexColours(mesh: IndexedMesh, faceMaterial: ArrayLike<number> | null, materials: Material[], fallback: string): Float32Array {
+  const rgb = materials.map((m) => new THREE.Color(m.color)), other = new THREE.Color(fallback);
+  const out = new Float32Array(mesh.positions.length), T = mesh.triangles;
+  for (let i = 0; i < T.length; i++) {
+    const k = faceMaterial ? rgb[faceMaterial[(i / 3) | 0]] ?? rgb[0] ?? other : other;
+    out[T[i] * 3] = k.r; out[T[i] * 3 + 1] = k.g; out[T[i] * 3 + 2] = k.b;
+  }
+  return out;
+}
+function dropContactMesh(m: THREE.Mesh | null) { if (m) { m.removeFromParent(); m.geometry.dispose(); } }
+
+/**
+ * Shows the map, or puts the garment and the character back as they were: it shows on the Clothing tab with the box
+ * ticked once the garment shown is measured. `off` puts everything back whatever is asked (for a thumbnail).
+ */
+function applyContact(off = false) {
+  const have = contactFor();
+  $('cloth-contact').classList.toggle('hidden', !have);
+  const wanted = have && tab === 'clothing' && contactOn();
+  $('cloth-contact-view').classList.toggle('hidden', !wanted);
+  if (wanted && (!contact || contact.mesh !== paint!.mesh || contact.goose !== gooseMesh) && !contactBusy) void measureContact();
+  const ready = wanted && !off && !!contact && contact.mesh === paint!.mesh && contact.goose === gooseMesh;
+  const onGarment = ready && contactView === 'garment', onBody = ready && contactView === 'body';
+  // the garment: its own look, hidden under the map, or see-through over the body's
+  if (fittedObject) {
+    if (onGarment && contactGarment?.parent !== fittedObject) {
+      dropContactMesh(contactGarment);
+      contactGarment = new THREE.Mesh(contactGeometry(contact!.mesh, contact!.garment, contact!.levels, vertexColours(contact!.mesh, paint!.faceMaterial, palette, '#9aa3ad'), false), contactMaterial);
+      fittedObject.add(contactGarment);
+    }
+    fittedObject.material = onGarment ? contactHidden : onBody ? seeThroughMaterial : fittedMaterial;
+    for (const c of fittedObject.children) c.visible = c === contactGarment ? onGarment : !ready;
+  }
+  if (!onGarment && contactGarment) { dropContactMesh(contactGarment); contactGarment = null; }
+  // the character: its own look, or hidden under the map of where the garment touches it
+  if (gooseObject) {
+    if (onBody && contactBody?.parent !== gooseObject) {
+      dropContactMesh(contactBody);
+      contactBody = new THREE.Mesh(contactGeometry(contact!.goose, contact!.body, contact!.levels, vertexColours(contact!.goose, gooseFaceMaterial, gooseMaterials, '#e9dcc3'), true), contactBodyMaterial);
+      gooseObject.add(contactBody);
+    }
+    gooseObject.material = onBody ? contactHidden : gooseFaceMaterial ? gooseColouredMaterial : gooseMaterial;
+  }
+  if (!onBody && contactBody) { dropContactMesh(contactBody); contactBody = null; }
+  contactShown = ready;
+  guides.visible = ringsWanted();
+  // the legend and what it says
+  const legend = $('cloth-contact-legend');
+  legend.classList.toggle('hidden', !ready);
+  if (contact) {
+    const L = contact.levels;
+    legend.innerHTML = `<span><i class="sw touch"></i>touching, ≤ ${L.touch.toFixed(2)} mm</span><span><i class="sw close"></i>close, ≤ ${L.close.toFixed(1)} mm</span>`;
+  }
+  const summary = $('cloth-contact-summary');
+  if (!wanted) summary.textContent = '';
+  else if (ready) summary.textContent = contact!.summary;
+  for (const b of $('cloth-contact-view').querySelectorAll<HTMLButtonElement>('button')) { b.classList.toggle('active', b.dataset.v === contactView); b.setAttribute('aria-selected', String(b.dataset.v === contactView)); }
+}
+$('cloth-contact-on').addEventListener('change', () => applyContact());
+for (const b of $('cloth-contact-view').querySelectorAll<HTMLButtonElement>('button')) b.onclick = () => { contactView = b.dataset.v as 'garment' | 'body'; applyContact(); };
 
 // ---------- magnet hole tool ----------
 $<HTMLSelectElement>('hole-mode').onchange = (e) => {
@@ -3382,6 +3834,7 @@ function restorePaint(bytes: Uint8Array): string {
 
 /** The view as it is, cropped square, without the magnet markers, rings or grid. */
 async function captureThumbnail(size = 512): Promise<Uint8Array> {
+  applyContact(true); // the garment and the character in their own colours
   const hide = [markers, guides, cutGuide, seamGroup, grid, gizmo.getHelper(), pickMarker].filter((o): o is THREE.Object3D => !!o);
   const was = hide.map((o) => o.visible);
   for (const o of hide) o.visible = false;
@@ -3406,6 +3859,7 @@ async function captureThumbnail(size = 512): Promise<Uint8Array> {
   c.width = c.height = size;
   c.getContext('2d')!.drawImage(src, (w - s) / 2, (h - s) / 2, s, s, 0, 0, size, size); // same task as the render, so the buffer is still there
   hide.forEach((o, i) => { o.visible = was[i]; });
+  applyContact();
   return canvasPng(c);
 }
 
@@ -3618,6 +4072,18 @@ if (isDesktop()) document.documentElement.classList.add('desktop');
   cutOnScreen(u: number, v: number) { return cutView.screenOf(u, v); },
   /** the place of a knob of the cut on the screen */
   knobOnScreen(k: string) { const b = knobs.find((x) => x.dataset.k === k); if (!b || b.classList.contains('off') || knobBox.classList.contains('hidden')) return null; const r = b.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; },
+  /** the two rings: shown or not, their heights, whether the top is dimmed (set by the size), and their knobs on the screen */
+  get rings() {
+    const knob = (r: string) => { const b = ringKnobs.find((x) => x.dataset.r === r); if (!b || b.classList.contains('off') || ringKnobBox.classList.contains('hidden')) return null; const q = b.getBoundingClientRect(); return [q.left + q.width / 2, q.top + q.height / 2]; };
+    const box = (r: Ring) => { const b = new THREE.Box3().setFromPoints(r.userData.pts); return [b.max.x - b.min.x, b.max.y - b.min.y]; };
+    return { visible: guides.visible, lo: hemRing.position.z, hi: neckRing.visible ? neckRing.position.z : null, hiDim: !!neckRing.userData.dim, loKnob: knob('lo'), hiKnob: knob('hi'), loSize: box(hemRing), hiSize: box(neckRing) };
+  },
+  /** the contact map: shown or not, on what, how long it took, what it says, and how many vertices of the garment and the body it colours as touching */
+  get contact() {
+    if (!contact) return { shown: contactShown, busy: contactBusy, view: contactView };
+    const count = (d: Float32Array, within = contact!.levels.touch) => { let n = 0; for (const v of d) if (v <= within) n++; return n; };
+    return { shown: contactShown, busy: contactBusy, view: contactView, ms: contact.ms, summary: contact.summary, touching: contact.touching, garmentTouching: count(contact.garment), bodyTouching: count(contact.body), garmentClose: count(contact.garment, contact.levels.close), bodyClose: count(contact.body, contact.levels.close), garmentMap: !!contactGarment?.parent, bodyMap: !!contactBody?.parent, levels: contact.levels };
+  },
   /** how often the loaded model's standing place has been measured (it must not be while the cut is only moved) */
   get frameCount() { return frameCount; },
   /** the fitted (or prefitted, placed) part's box in the world, and the character's */
