@@ -912,10 +912,11 @@ async function naturalFitWork(garment: ManifoldT, goose: ManifoldT, opts: Natura
       for (let k = K - 1; k >= 0; k--) { const j = k * N + i; if (Number.isFinite(low[j])) last = low[j]; else low[j] = Number.isNaN(last) ? 0 : last; }
     }
     const draw = dilateBlur(low, K, N, kz, ka, false);
-    // the straps are not held back by the outfit's top edge: over their first 4 mm they go over to a field smoothed only a
-    // little up and down, so a strap bends in from its foot and lies on the body all the way up
+    // the straps are not held back by the outfit's top edge: over their first 4 mm they go over to a field smoothed less
+    // up and down, so a strap bends in from its foot and lies on the body all the way up (smoothed over 3 mm still: over
+    // 1 mm a strap creased where it turns over the shoulder)
     if (straps) {
-      const sharp = dilateBlur(low, K, N, 1, ka, false);
+      const sharp = dilateBlur(low, K, N, Math.max(1, Math.round(3 / dz)), ka, false);
       for (let k = 0; k < K; k++) {
         const w = step((seat.z[k] - place.strapsFrom) / 4);
         if (w > 0) for (let i = 0; i < N; i++) { const j = k * N + i; draw[j] += w * (sharp[j] - draw[j]); }
