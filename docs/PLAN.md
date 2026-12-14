@@ -951,3 +951,47 @@ for the tests); `node scripts/face-smoke.ts` after `npx vite build`.
 - [ ] Which pole faces outward at each goose point, if known. If not, Phase 0 pucks will find out.
 - [ ] Printer, nozzle and layer height, so the clearance guesses start in the right place.
 - [ ] Browser app (recommended) or Blender add-on.
+
+## Domed ends on magnet pockets (Jerred, 2026-12-07 and 2026-12-14)
+
+Jerred asked for an option, on by default, for slightly domed magnet holes so
+no supports are needed; then (12-14) for the dome's rise to be variable,
+measured from the magnet's top face to the dome's peak, for a rounded shape
+beside the pointed one, both in the magnet settings, and for domes to be off
+by default in the characters' own magnets. A pocket that prints mouth down has
+its far end as a ceiling: a flat one is a bridge the width of the magnet.
+
+- Shapes: *pointed* (a cone, a pyramid on a box pocket; 45-degree sides by
+  default, the steepest overhang slicers print without support; Bambu Studio's
+  default support threshold is 30 degrees) and *rounded* (a half ellipsoid,
+  upright at its foot like the pocket wall; it flattens near its top, so only
+  pointed needs no support at all).
+- Rise: from the magnet's top face to the peak (the pocket's end sits the axial
+  play above that face: 0.1 mm on accessories and holes, 0.2 in garment
+  halves). Empty: the magnet's radius past the pocket's end.
+- The dome's foot is a hair (0.02 to 0.05 mm) inside the pocket wall and 0.05
+  mm down into the pocket: near-coincident faces made zero-volume slivers that
+  broke the bear after an STL round trip. The magnet still stops where the
+  flat end was.
+- `fit.ts`: `DOME` (45 degrees, 0.8 mm skin), `DomeStyle`, `RoofSpec` (style,
+  rise, angle, up), `roofApex` / `roofSolid` / `fitRoof` / `roofOf` /
+  `riseFromMagnet` / `upInPocket`. `fitRoof` tries the whole dome, then halves
+  its way down to the tallest that keeps the skin (the dome moved the skin up
+  and every way half-way to level, inside the part); under a tenth of it, the
+  end stays flat. A cut-short dome leaves a smaller flat top.
+- Accessories (`finishFit`: hats, pictures, face pieces): `PocketSpec.dome`
+  ('pointed' default, 'rounded', false) and `domeRise`; *Pocket end* and
+  *Dome rise* under Pocket and clearance. `FitResult.roof` says what was made.
+- Garment halves: `splitDome` / `splitDomeRise` (pointed by default), a dome on
+  each pocket end in both halves (for halves printed on their cut faces), 0.6
+  mm behind it; *Pocket ends* and *Dome rise* under the split's Magnets.
+- Characters' own magnets: off by default. Hole tool: *Hole end* Flat unless
+  chosen (open holes only, peaking straight up as the model prints; none on a
+  hole that opens upward). Bear paws: `build-character bear --dome
+  pointed|rounded` (peaking straight up, 1.2 mm over them); the shipped
+  goose/bear.stl is flat-ended. Goose and otter seats untouched.
+- Not done: slide-in channel ceilings and horizontal holes (teardrops). Thin
+  parts get only a short dome (an 8 mm puck at the head: 0.6 mm).
+- CLI: `fit --dome pointed|rounded|flat --dome-rise 3`, `hole --dome
+  pointed|rounded --dome-rise 3`, `natural`/`wrap --split-dome
+  pointed|rounded|flat --split-dome-rise 1`.

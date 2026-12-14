@@ -7,7 +7,7 @@
 import type { Manifold as ManifoldT } from 'manifold-3d';
 import type { IndexedMesh } from './stl.ts';
 import type { MagnetVoid } from './voids.ts';
-import { frameAt, manifold, scoped, type V3 } from './fit.ts';
+import { DOME, domeStyle, fitRoof, frameAt, manifold, riseFromMagnet, roofOf, roofSolid, scoped, upInPocket, type DomeStyle, type PocketRoof, type RoofSpec, type V3 } from './fit.ts';
 
 export interface HoleSpec {
   /** picked point, anywhere near the surface; it is snapped to the closest surface point */
@@ -23,6 +23,16 @@ export interface HoleSpec {
   mode: 'open' | 'embedded';
   /** embedded only: material left between the surface and the cavity, mm */
   skin?: number;
+  /**
+   * open only: a domed roof on the hole's end, 'pointed' or 'rounded', so it prints without supports facing down; off
+   * unless asked (undefined or false: a flat end), since the holes are cut in the characters themselves. An embedded
+   * cavity needs none: the magnet is in it when its roof is printed.
+   */
+  dome?: boolean | DomeStyle;
+  /** how far the dome's peak stands above the magnet's top face, mm (default: the magnet's radius) */
+  domeRise?: number;
+  /** without a rise, a pointed dome's sides, degrees off the hole's end (default `DOME.angle`) */
+  domeAngle?: number;
 }
 
 export interface HoleResult {
@@ -31,6 +41,8 @@ export interface HoleResult {
   point: MagnetVoid & { mode: 'open' | 'embedded' };
   /** embedded only: Z height (model units, print orientation = +Z up) to pause the print at */
   pauseZ?: number;
+  /** open only: the hole's pointed roof, how tall (mm, 0 = flat) and whether it comes to its point */
+  roof?: PocketRoof;
 }
 
 async function addMagnetHoleWork(model: ManifoldT, mesh: IndexedMesh, spec: HoleSpec): Promise<HoleResult> {
@@ -46,9 +58,20 @@ async function addMagnetHoleWork(model: ManifoldT, mesh: IndexedMesh, spec: Hole
   // cut is clean, and for an embedded one it sits `skin` below the surface
   const mouth = add(snap.point, scale(axis, -skin));
   const overshoot = spec.mode === 'open' ? 1 : 0;
-  const cutter = Manifold.cylinder(depth + overshoot, radius, radius, 64, false)
+  let cutter = Manifold.cylinder(depth + overshoot, radius, radius, 64, false)
     .translate(0, 0, -depth)
     .transform(frameAt(mouth, axis) as any);
+  let roof: HoleResult['roof'];
+  const style = spec.dome ? domeStyle(spec.dome) : null;
+  if (spec.mode === 'open' && style) {
+    // the roof in the hole's own frame, +Z into the model from the mouth, peaking straight up as the model prints
+    // (+Z up); a hole that opens upward or sideways has no ceiling at its end and gets none
+    const inward = frameAt(mouth, scale(axis, -1)), up = upInPocket(inward);
+    const rs: RoofSpec = { style, angle: spec.domeAngle, rise: riseFromMagnet(spec.domeRise, spec.axialClearance ?? 0.1), up: up ?? undefined };
+    const frac = up && rs.rise !== 0 ? fitRoof(Manifold, model, inward, depth, { radius }, rs, DOME.skin) : 0;
+    roof = up ? roofOf({ radius }, rs, frac) : { height: 0, full: false, flat: 2 * radius };
+    if (frac > 0) cutter = cutter.add(roofSolid(Manifold, { radius }, rs, frac).translate([0, 0, depth]).transform(inward as any));
+  }
   const cut = model.subtract(cutter);
 
   const point: HoleResult['point'] = {
@@ -60,7 +83,7 @@ async function addMagnetHoleWork(model: ManifoldT, mesh: IndexedMesh, spec: Hole
     wallFaces: 0,
     mode: spec.mode,
   };
-  const result: HoleResult = { model: cut, point };
+  const result: HoleResult = { model: cut, point, roof };
   if (spec.mode === 'embedded') {
     // pause when the printer reaches the top of the cavity: the highest Z any
     // point of the cavity cylinder reaches

@@ -1,8 +1,12 @@
-Gus Gus Goose 0.9.1: the hem no longer stands out when *Draw fabric in* and *Form fit* are used together.
+Gus Gus Goose 0.10.0: domed magnet pockets, so pockets that print facing down need no supports.
 
-**Draw fabric in with form fit.** With both on, the front of a garment was drawn in to the chest but its bottom edge stayed where it was, so the hem flared out at the front. Form fit looks at the body at each height on its own, and under the chest there is no body in front of the neck, so nothing was drawn in there. The wall is now drawn in to the same line as without form fit, the chest's own line carried down to the hem, and form fit still shapes the back and under the tail as before.
+**Domed pocket ends.** A magnet pocket's far end can now be a dome instead of a flat ceiling the width of the magnet. Pick the shape under *Pocket and clearance* on the Accessory tab: *Pointed dome* (the default), *Rounded dome* or *Flat*. A pointed dome has 45° sides, so it prints without supports. A rounded dome flattens out near its top. The magnet still stops where the flat end was.
 
-Everything from 0.9.0 is unchanged: a split garment is always cut, magnets go only where the wall holds them, the cut and the magnets can be placed by hand, and the Clothing tab's settings are in groups.
+**Dome rise.** *Dome rise* sets how far the dome's peak stands above the magnet's top face. Leave it empty to make the dome as tall as the magnet's radius. Where the part is too thin behind the magnet, the dome is cut flat lower down to keep 0.8 mm of plastic over it, and the fit result says so.
+
+**Split garments.** The magnet pockets in both halves get domes too, chosen under the split's *Magnets* (*Pocket ends* and *Dome rise*). They help when the halves are printed lying on their cut faces.
+
+**The characters' own magnets** keep flat ends by default. On the Hole tab, *Hole end* starts at *Flat*, and a dome can be chosen for a hole that faces down as the character prints.
 
 **Portable, no installer.** Download the file for your system, unzip it where you want the app to live, and run it. Saved builds go in `Gus Gus Goose Library` next to the app; Settings (the gear) can move the library.
 
