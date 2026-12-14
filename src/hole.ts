@@ -7,7 +7,7 @@
 import type { Manifold as ManifoldT } from 'manifold-3d';
 import type { IndexedMesh } from './stl.ts';
 import type { MagnetVoid } from './voids.ts';
-import { DOME, fitRoof, frameAt, manifold, roofOf, roofSolid, scoped, upInPocket, type PocketRoof, type V3 } from './fit.ts';
+import { DOME, domeStyle, fitRoof, frameAt, manifold, riseFromMagnet, roofOf, roofSolid, scoped, upInPocket, type DomeStyle, type PocketRoof, type RoofSpec, type V3 } from './fit.ts';
 
 export interface HoleSpec {
   /** picked point, anywhere near the surface; it is snapped to the closest surface point */
@@ -24,11 +24,14 @@ export interface HoleSpec {
   /** embedded only: material left between the surface and the cavity, mm */
   skin?: number;
   /**
-   * open only: a pointed roof on the hole's end, so it prints without supports facing down (default on; see `DOME`
-   * in fit.ts). An embedded cavity needs none: the magnet is in it when its roof is printed.
+   * open only: a domed roof on the hole's end, 'pointed' or 'rounded', so it prints without supports facing down; off
+   * unless asked (undefined or false: a flat end), since the holes are cut in the characters themselves. An embedded
+   * cavity needs none: the magnet is in it when its roof is printed.
    */
-  dome?: boolean;
-  /** the roof's sides, degrees off the hole's end (default `DOME.angle`) */
+  dome?: boolean | DomeStyle;
+  /** how far the dome's peak stands above the magnet's top face, mm (default: the magnet's radius) */
+  domeRise?: number;
+  /** without a rise, a pointed dome's sides, degrees off the hole's end (default `DOME.angle`) */
   domeAngle?: number;
 }
 
@@ -59,13 +62,15 @@ async function addMagnetHoleWork(model: ManifoldT, mesh: IndexedMesh, spec: Hole
     .translate(0, 0, -depth)
     .transform(frameAt(mouth, axis) as any);
   let roof: HoleResult['roof'];
-  if (spec.mode === 'open' && spec.dome !== false) {
-    // the roof in the hole's own frame, +Z into the model from the mouth, pointing straight up as the model prints
+  const style = spec.dome ? domeStyle(spec.dome) : null;
+  if (spec.mode === 'open' && style) {
+    // the roof in the hole's own frame, +Z into the model from the mouth, peaking straight up as the model prints
     // (+Z up); a hole that opens upward or sideways has no ceiling at its end and gets none
-    const inward = frameAt(mouth, scale(axis, -1)), angle = spec.domeAngle ?? DOME.angle, up = upInPocket(inward);
-    const frac = up ? fitRoof(Manifold, model, inward, depth, { radius }, angle, DOME.skin, up) : 0;
-    roof = up ? roofOf({ radius }, angle, frac, up) : { height: 0, full: false, flat: 2 * radius };
-    if (frac > 0) cutter = cutter.add(roofSolid(Manifold, { radius }, angle, frac, up!).translate([0, 0, depth]).transform(inward as any));
+    const inward = frameAt(mouth, scale(axis, -1)), up = upInPocket(inward);
+    const rs: RoofSpec = { style, angle: spec.domeAngle, rise: riseFromMagnet(spec.domeRise, spec.axialClearance ?? 0.1), up: up ?? undefined };
+    const frac = up && rs.rise !== 0 ? fitRoof(Manifold, model, inward, depth, { radius }, rs, DOME.skin) : 0;
+    roof = up ? roofOf({ radius }, rs, frac) : { height: 0, full: false, flat: 2 * radius };
+    if (frac > 0) cutter = cutter.add(roofSolid(Manifold, { radius }, rs, frac).translate([0, 0, depth]).transform(inward as any));
   }
   const cut = model.subtract(cutter);
 

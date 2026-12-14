@@ -68,28 +68,44 @@ export interface PocketSpec {
   /** how far each rib's tip reaches inside the magnet's nominal radius, mm (default 0.15); the rib squashes by that much */
   ribCrush?: number;
   /**
-   * a pointed (domed) roof on the pocket's far end, so it prints without supports with its mouth down (default on;
-   * false leaves the end flat). The roof is as tall as the part allows, keeping `DOME.skin` of plastic over it.
+   * a domed roof on the pocket's far end, so it prints without supports with its mouth down: 'pointed' (a cone, the
+   * default; true means the same), 'rounded' (a half ellipsoid) or false for a flat end. The roof is as tall as
+   * `domeRise` asks, or as the part allows, keeping `DOME.skin` of plastic over it.
    */
-  dome?: boolean;
-  /** how steep the roof's sides are, degrees off the flat end (default `DOME.angle`) */
+  dome?: boolean | DomeStyle;
+  /** how far the dome's peak stands above the magnet's top face, mm (default: the magnet's radius, 45-degree sides) */
+  domeRise?: number;
+  /** without a rise, how steep a pointed dome's sides are, degrees off the flat end (default `DOME.angle`) */
   domeAngle?: number;
 }
 
+/** The two shapes of dome on a pocket's end. */
+export type DomeStyle = 'pointed' | 'rounded';
+/** The dome a setting asks for, or null for a flat end (undefined and true are the pointed default). */
+export const domeStyle = (d: boolean | DomeStyle | undefined): DomeStyle | null => d === false ? null : d === 'rounded' ? 'rounded' : 'pointed';
+
 /**
- * The pointed roofs on magnet pockets: sides 45 degrees off the pocket's end (the steepest overhang slicers print
- * without support), and 0.8 mm of plastic kept over them; where the part is thinner the roof is cut flat lower down,
- * which still leaves a much shorter bridge than the magnet's whole width.
+ * The domed roofs on magnet pockets: by default sides 45 degrees off the pocket's end (the steepest overhang slicers
+ * print without support), so the peak stands the pocket's radius past its end; and 0.8 mm of plastic kept over them.
+ * Where the part is thinner the roof is cut flat lower down, which still leaves a much shorter bridge than the
+ * magnet's whole width.
  */
 export const DOME = { angle: 45, skin: 0.8 };
 
-/** What became of a pocket's pointed roof: its height (mm, 0 = none), whether it comes to its point, and the width of the flat top left when it does not, mm. */
+/**
+ * How a roof is made: its shape, how tall (`rise`, mm past the pocket's end; without one, set by `angle`), and the
+ * way up when it prints, seen from the pocket (default its own axis, as for a part printed mouth down).
+ */
+export interface RoofSpec { style?: DomeStyle; rise?: number; angle?: number; up?: V3 }
+
+/** What became of a pocket's roof: its height (mm, 0 = none), whether it reaches its full height, and the width of the flat top left when it does not, mm. */
 export interface PocketRoof { height: number; full: boolean; flat: number }
 
-/** The roof a fraction `frac` of the way to its point gives (see `fitRoof`). */
-export function roofOf(shape: RoofShape, angle: number, frac: number, up?: V3): PocketRoof {
+/** The roof a fraction `frac` of its full height gives (see `fitRoof`). */
+export function roofOf(shape: RoofShape, spec: RoofSpec, frac: number): PocketRoof {
   const width = 'radius' in shape ? 2 * shape.radius : Math.max(shape.box[0], shape.box[1]);
-  return { height: frac * roofHeight(shape, angle, up), full: frac >= 0.999, flat: frac >= 0.999 ? 0 : width * (1 - frac) };
+  const across = spec.style === 'rounded' ? Math.sqrt(Math.max(0, 1 - frac * frac)) : 1 - frac;
+  return { height: frac * roofHeight(shape, spec), full: frac >= 0.999, flat: frac >= 0.999 ? 0 : width * across };
 }
 
 export interface FitResult {
@@ -537,14 +553,16 @@ export async function finishFit(carved: ManifoldT, volumeBefore: number, pt: Mag
       const ribs = crushRibs(Manifold, pt, radius, boxSize, depth, clearance + crush, spec.ribs, profile.clearance);
       if (ribs) pocket = pocket.subtract(ribs);
     }
-    if (spec.dome !== false) {
-      // the roof goes on after the ribs, which stop at the floor; it is fitted to the part before the pocket is cut
+    const style = domeStyle(spec.dome);
+    if (style) {
+      // the roof goes on after the ribs, which stop at the floor; it is fitted to the part before the pocket is cut.
+      // Its rise is asked from the magnet's top face, which sits the axial play below the pocket's end
       const shape: RoofShape = boxSize ? { box: boxSize } : { radius };
       const frame = pocketFrame(pt, profile.clearance);
-      const angle = spec.domeAngle ?? DOME.angle;
-      const frac = fitRoof(Manifold, carved, frame, depth, shape, angle, DOME.skin);
-      roof = roofOf(shape, angle, frac);
-      if (frac > 0) pocket = pocket.add(roofSolid(Manifold, shape, angle, frac).translate([0, 0, depth]).transform(frame as any));
+      const rs: RoofSpec = { style, angle: spec.domeAngle, rise: riseFromMagnet(spec.domeRise, spec.axialClearance ?? profile.pocketAxialClearance) };
+      const frac = rs.rise === 0 ? 0 : fitRoof(Manifold, carved, frame, depth, shape, rs, DOME.skin);
+      roof = roofOf(shape, rs, frac);
+      if (frac > 0) pocket = pocket.add(roofSolid(Manifold, shape, rs, frac).translate([0, 0, depth]).transform(frame as any));
     }
     fitted = fitted.subtract(pocket);
   }
@@ -597,7 +615,7 @@ export function pocketFrame(pt: MagnetVoid, lift: number): number[] {
   return pt.sideAxis ? frameFromAxes(origin, pt.sideAxis, pt.axis) : frameAt(origin, pt.axis);
 }
 
-// ---------- pointed roofs on magnet pockets ----------
+// ---------- domed roofs on magnet pockets ----------
 // A pocket printed mouth down has its far end as a ceiling: a flat one is a bridge the whole width of the magnet,
 // which sags or needs support. A cone (a pyramid on a box pocket) with 45-degree sides prints on its own, each layer
 // a little smaller than the one under it, and the magnet still stops where the flat end was: the cone's foot is the
@@ -606,64 +624,79 @@ export function pocketFrame(pt: MagnetVoid, lift: number): number[] {
 /** A round pocket's radius, or a box pocket's two sides, mm. */
 export type RoofShape = { radius: number } | { box: [number, number] };
 
+/** A rise asked from the magnet's top face, as a rise past the pocket's end (`play` mm above that face); undefined stays undefined. */
+export function riseFromMagnet(rise: number | undefined, play: number): number | undefined {
+  return rise === undefined || !Number.isFinite(rise) ? undefined : Math.max(0, rise - play);
+}
+
 /**
- * Where a pointed roof comes to its point, in the pocket's own frame (its end on z = 0): straight along `up` (the
- * way up when it prints, as seen from the pocket; by default the pocket's own axis, as for a part printed mouth
- * down) from the end's centre, just far enough that no side is flatter than `angle` degrees off level. A box
- * pocket's roof is a pyramid whose faces keep that slope (so on a box `up` is its axis).
+ * Where a roof peaks, in the pocket's own frame (its end on z = 0): straight along `up` from the end's centre. With a
+ * `rise`, that far past the end (along the pocket's axis); without one, just far enough that no side of a pointed
+ * roof is flatter than `angle` degrees off level. A box pocket's roof is a pyramid (on a box `up` is its axis).
  */
-export function roofApex(shape: RoofShape, angle: number, up: V3 = [0, 0, 1]): V3 {
-  const t = Math.tan((Math.max(1, Math.min(80, angle)) * Math.PI) / 180);
-  if (!('radius' in shape)) return [0, 0, (Math.max(shape.box[0], shape.box[1]) / 2) * t];
-  const w = normalize(up);
-  // a point on the rim reaches the apex rising (s - q.w) over a run of |q - (q.w) w|: s must be at least q.w + t |...| for all of them
+export function roofApex(shape: RoofShape, spec: RoofSpec = {}): V3 {
+  const t = Math.tan((Math.max(1, Math.min(80, spec.angle ?? DOME.angle)) * Math.PI) / 180);
+  const w = 'radius' in shape ? normalize(spec.up ?? [0, 0, 1]) : [0, 0, 1] as V3;
   let s = 0;
-  for (let i = 0; i < 64; i++) {
+  if (!('radius' in shape)) s = (Math.max(shape.box[0], shape.box[1]) / 2) * t;
+  // a point on the rim reaches the apex rising (s - q.w) over a run of |q - (q.w) w|: s must be at least q.w + t |...| for all of them
+  else for (let i = 0; i < 64; i++) {
     const a = (i / 64) * Math.PI * 2, q: V3 = [shape.radius * Math.cos(a), shape.radius * Math.sin(a), 0];
     s = Math.max(s, dot(q, w) + t * norm(sub(q, scale(w, dot(q, w)))));
   }
-  return scale(w, s);
+  const apex = scale(w, s);
+  return spec.rise !== undefined && spec.rise > 0 ? scale(apex, spec.rise / apex[2]) : apex;
 }
 
-/** How far a pointed roof that comes to its point reaches past the pocket's end, mm (along the pocket's axis). */
-export function roofHeight(shape: RoofShape, angle: number, up?: V3): number {
-  return roofApex(shape, angle, up)[2];
+/** How far a roof at its full height reaches past the pocket's end, mm (along the pocket's axis). */
+export function roofHeight(shape: RoofShape, spec: RoofSpec = {}): number {
+  return roofApex(shape, spec)[2];
 }
 
 /**
- * A pocket's pointed roof in the pocket's own frame: standing on z = 0 (the pocket's end), its foot the pocket's
- * outline, rising to `roofApex`, cut flat at `frac` of the way (1: to its point). Its foot is let 0.05 mm down into
- * the pocket and 0.02 mm in from its wall, so the two overlap cleanly when they are joined: faces that nearly meet
- * (the pocket's end and the roof's foot, made in different frames) would leave slivers that break the part once it
- * is saved as an STL. The magnet stops on that hair of a ledge (0.02 to 0.05 mm), where the flat end was.
+ * A pocket's roof in the pocket's own frame: standing on z = 0 (the pocket's end), its foot the pocket's outline,
+ * peaking at `roofApex`: a cone (pointed) or a half ellipsoid (rounded, upright at its foot like the pocket's wall),
+ * cut flat at `frac` of its height (1: whole). Its foot is let 0.05 mm down into the pocket and 0.02 mm in from its
+ * wall, so the two overlap cleanly when they are joined: faces that nearly meet (the pocket's end and the roof's foot,
+ * made in different frames) would leave slivers that break the part once it is saved as an STL. The magnet stops on
+ * that hair of a ledge (0.02 to 0.05 mm), where the flat end was.
  */
-export function roofSolid(Manifold: ManifoldToplevel['Manifold'], shape: RoofShape, angle: number, frac = 1, up?: V3): ManifoldT {
+export function roofSolid(Manifold: ManifoldToplevel['Manifold'], shape: RoofShape, spec: RoofSpec = {}, frac = 1): ManifoldT {
   // (inside a round pocket's wall however coarsely it is drawn: a 32-sided one is r cos(pi/32) across its flats)
   const half = 'radius' in shape ? shape.radius : 0;
-  const f = Math.max(0.01, Math.min(1, frac)), apex = roofApex(shape, angle, up), z0 = -0.05, inset = 0.02 + half * (1 - Math.cos(Math.PI / 32));
-  const foot: V3[] = 'radius' in shape
-    ? Array.from({ length: 48 }, (_, i) => [(shape.radius - inset) * Math.cos(((i + 0.5) / 48) * Math.PI * 2), (shape.radius - inset) * Math.sin(((i + 0.5) / 48) * Math.PI * 2), z0] as V3)
-    : [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => [x * (shape.box[0] / 2 - inset), y * (shape.box[1] / 2 - inset), z0] as V3);
-  const top = f >= 0.999 ? [apex] : foot.map((q) => add(q, scale(sub(apex, q), f)));
-  return Manifold.hull([...foot, ...top]);
+  const f = Math.max(0.01, Math.min(1, frac)), apex = roofApex(shape, spec), z0 = -0.05, inset = 0.02 + half * (1 - Math.cos(Math.PI / 32));
+  const foot: [number, number][] = 'radius' in shape
+    ? Array.from({ length: 48 }, (_, i) => [(shape.radius - inset) * Math.cos(((i + 0.5) / 48) * Math.PI * 2), (shape.radius - inset) * Math.sin(((i + 0.5) / 48) * Math.PI * 2)])
+    : [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => [x * (shape.box[0] / 2 - inset), y * (shape.box[1] / 2 - inset)]);
+  // rings up the roof: at each height (a fraction h of the way up) the foot shrunk to `across` of itself about a centre that slides toward the peak
+  const rings: [number, number][] = spec.style === 'rounded'
+    ? Array.from({ length: 13 }, (_, k) => [Math.sin((k / 12) * Math.PI / 2), Math.cos((k / 12) * Math.PI / 2)] as [number, number]).filter(([h]) => h < f - 1e-6)
+    : [[0, 1]];
+  rings.push([f, spec.style === 'rounded' ? Math.sqrt(Math.max(0, 1 - f * f)) : 1 - f]);
+  const pts: V3[] = [];
+  for (const [h, across] of rings) {
+    if (across < 1e-4) { pts.push(scale(apex, h)); continue; }
+    for (const [x, y] of foot) pts.push([apex[0] * h + x * across, apex[1] * h + y * across, h === 0 ? z0 : apex[2] * h]);
+  }
+  return Manifold.hull(pts);
 }
 
 /**
- * How much of a pointed roof (a fraction of the way to its point, 0 = none) fits on a pocket whose end is `floor` mm
- * along `frame`'s +Z, keeping `skin` mm of `solid` over it (the part before the pocket is cut). The full roof when it
+ * How much of a roof (a fraction of its full height, 0 = none) fits on a pocket whose end is `floor` mm along
+ * `frame`'s +Z, keeping `skin` mm of `solid` over it (the part before the pocket is cut). The whole roof when it
  * fits, else the tallest that does, found by halving (to within 1/32); under a tenth of it is not worth having.
  */
-export function fitRoof(Manifold: ManifoldToplevel['Manifold'], solid: ManifoldT, frame: number[], floor: number, shape: RoofShape, angle: number, skin: number, up?: V3): number {
+export function fitRoof(Manifold: ManifoldToplevel['Manifold'], solid: ManifoldT, frame: number[], floor: number, shape: RoofShape, spec: RoofSpec, skin: number): number {
   // the roof grown by the skin over its top and its sides: its hull moved `skin` the way it points and every way
-  // half-way between that and level (close enough to a true offset of a cone or a pyramid)
-  const w = normalize(up ?? [0, 0, 1]), e1 = normalize(cross(Math.abs(w[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0], w)), e2 = cross(w, e1);
+  // half-way between that and level (close enough to a true offset of a cone, a pyramid or a dome)
+  const w = normalize(spec.up ?? [0, 0, 1]), e1 = normalize(cross(Math.abs(w[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0], w)), e2 = cross(w, e1);
   const moves: V3[] = [scale(w, skin)];
   for (let k = 0; k < 8; k++) {
     const a = (k / 8) * Math.PI * 2;
     moves.push(scale(add(add(scale(e1, Math.cos(a) * Math.SQRT1_2), scale(e2, Math.sin(a) * Math.SQRT1_2)), scale(w, Math.SQRT1_2)), skin));
   }
   const envelope = (frac: number) => {
-    const r = roofSolid(Manifold, shape, angle, frac, up);
+    const r = roofSolid(Manifold, shape, spec, frac);
     return Manifold.hull([r, ...moves.map((m) => r.translate(m))]).translate([0, 0, floor]).transform(frame as any);
   };
   // the part round the full roof only, so each try is a small sum

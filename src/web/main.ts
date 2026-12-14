@@ -1172,8 +1172,8 @@ function placement(): Placement {
       none: $<HTMLInputElement>('pocket-none').checked,
       ribs: $<HTMLInputElement>('pocket-ribs').checked ? Number($<HTMLInputElement>('pocket-rib-count').value) || 3 : 0,
       ribCrush: num('pocket-rib-crush'),
-      dome: $<HTMLInputElement>('pocket-dome').checked,
-      domeAngle: num('pocket-dome-angle'),
+      dome: domeChoice('pocket-dome'),
+      domeRise: num('pocket-dome-rise'),
     },
   };
 }
@@ -1305,7 +1305,7 @@ function showGizmo(on: boolean) {
   if (on && accessoryObject && accessoryObject.visible) gizmo.attach(accessoryPivot);
   else gizmo.detach();
 }
-for (const id of ['pocket-dia', 'pocket-thick', 'pocket-radial', 'pocket-axial', 'pocket-none', 'pocket-ribs', 'pocket-rib-count', 'pocket-rib-crush', 'pocket-dome', 'pocket-dome-angle']) {
+for (const id of ['pocket-dia', 'pocket-thick', 'pocket-radial', 'pocket-axial', 'pocket-none', 'pocket-ribs', 'pocket-rib-count', 'pocket-rib-crush', 'pocket-dome', 'pocket-dome-rise']) {
   $<HTMLInputElement>(id).onchange = clearFitted;
 }
 $<HTMLSelectElement>('point').onchange = (e) => choosePoint((e.target as HTMLSelectElement).value);
@@ -1498,12 +1498,18 @@ async function runFit(): Promise<boolean> {
 }
 $('fit').onclick = () => { void runFit(); };
 
-/** What became of a pocket's pointed roof, for the fit's and the hole's result lines. */
+/** A pocket-end select's choice: a dome's style, or false for a flat end. */
+function domeChoice(id: string): 'pointed' | 'rounded' | false {
+  const v = $<HTMLSelectElement>(id).value;
+  return v === 'pointed' || v === 'rounded' ? v : false;
+}
+
+/** What became of a pocket's domed roof, for the fit's and the hole's result lines. */
 function roofNote(roof: { height: number; full: boolean; flat: number } | undefined): string {
   if (!roof) return '';
-  if (roof.full) return ` The pocket has a pointed roof ${roof.height.toFixed(1)} mm tall, so it prints facing down without supports.`;
-  if (roof.height > 0) return ` The part is thin behind the magnet, so the pocket's pointed roof is cut flat ${roof.height.toFixed(1)} mm up, leaving a ${roof.flat.toFixed(1)} mm flat top to bridge${roof.flat > 5 ? ' (a thicker part or a taller puck lets it come to a point)' : ''}.`;
-  return ' The pocket kept a flat end: there is no room behind the magnet for a pointed roof, or the pocket does not face down as it prints.';
+  if (roof.full) return ` The pocket has a domed end peaking ${roof.height.toFixed(1)} mm past it, so it prints facing down without supports.`;
+  if (roof.height > 0) return ` The part is thin behind the magnet, so the pocket's dome is cut flat ${roof.height.toFixed(1)} mm up, leaving a ${roof.flat.toFixed(1)} mm flat top to bridge${roof.flat > 5 ? ' (a thicker part or a taller puck lets it reach its peak)' : ''}.`;
+  return ' The pocket kept a flat end: there is no room behind the magnet for a dome, or the pocket does not face down as it prints.';
 }
 
 /** STL: the fitted part (plus the neck band as a second file), or a garment, one file per half when it is split. */
@@ -2194,7 +2200,7 @@ function garmentOptions(): Partial<WrapOptions> {
     split: $<HTMLSelectElement>('cloth-split').value as GarmentOptions['split'], formFit: $<HTMLInputElement>('cloth-form-fit').checked,
     splitMagnets: num('cloth-split-magnets'), splitMagnetDiameter: num('cloth-split-magnet-dia'), splitMagnetThickness: num('cloth-split-magnet-thick'),
     splitMove: num('cloth-split-move'), splitTurn: num('cloth-split-turn'), splitLean: num('cloth-split-lean'),
-    splitPads: $<HTMLInputElement>('cloth-split-pads').checked, splitSites: readSites() ?? undefined, splitDome: $<HTMLInputElement>('cloth-split-dome').checked,
+    splitPads: $<HTMLInputElement>('cloth-split-pads').checked, splitSites: readSites() ?? undefined, splitDome: domeChoice('cloth-split-dome'), splitDomeRise: num('cloth-split-dome-rise'),
     keepTop: num('cloth-keep-top'), liner: num('cloth-liner'), smoothModel: num('cloth-smooth-model'), garmentTurn: num('wrap-turn'), garmentShift: [num('wrap-dx'), num('wrap-dy')],
     garmentBand: [num('wrap-band-lo'), $<HTMLInputElement>('wrap-band-hi').value === '' ? Infinity : num('wrap-band-hi')],
     garmentCrop: [num('wrap-crop-l'), num('wrap-crop-r'), num('wrap-crop-f'), num('wrap-crop-b')],
@@ -2219,7 +2225,7 @@ function naturalOptions(): NaturalOptions {
     clearance: o.clearance, minWall: Math.max(0.4, o.thickness ?? 1.2), collar: o.collar,
     collarGap: o.collarGap, neckSpread: o.neckSpread, neckSpreadHeight: o.neckSpreadHeight, formFit: o.formFit,
     split: o.split, splitMagnets: o.splitMagnets, splitMagnetDiameter: o.splitMagnetDiameter, splitMagnetThickness: o.splitMagnetThickness,
-    splitMove: o.splitMove, splitTurn: o.splitTurn, splitLean: o.splitLean, splitPads: o.splitPads, splitSites: o.splitSites, splitDome: o.splitDome,
+    splitMove: o.splitMove, splitTurn: o.splitTurn, splitLean: o.splitLean, splitPads: o.splitPads, splitSites: o.splitSites, splitDome: o.splitDome, splitDomeRise: o.splitDomeRise,
     tags: o.tags, handles: readHandles(),
   };
 }
@@ -2668,7 +2674,7 @@ function readSites(): [number, number][] | null {
 function writeSites(sites: [number, number][] | null) { $<HTMLInputElement>('cloth-split-sites').value = sites ? JSON.stringify(sites) : ''; }
 
 /** Everything a cut depends on: where it goes, and its magnets. */
-const cutKey = (o: Partial<GarmentOptions>) => JSON.stringify(!o.split || o.split === 'none' ? ['none'] : [o.split, o.splitMove, o.splitTurn, o.splitLean, o.splitSites ?? o.splitMagnets, o.splitMagnetDiameter, o.splitMagnetThickness, !!o.splitPads, o.splitDome !== false]);
+const cutKey = (o: Partial<GarmentOptions>) => JSON.stringify(!o.split || o.split === 'none' ? ['none'] : [o.split, o.splitMove, o.splitTurn, o.splitLean, o.splitSites ?? o.splitMagnets, o.splitMagnetDiameter, o.splitMagnetThickness, !!o.splitPads, o.splitDome ?? 'pointed', o.splitDomeRise]);
 /** Where a cut goes, whatever its magnets. */
 const placeKey = (o: Partial<GarmentOptions>) => JSON.stringify([o.split, o.splitMove, o.splitTurn, o.splitLean]);
 /** the cut the garment shown was made with, and where it was placed */
@@ -2720,7 +2726,7 @@ function updateCutGuide() {
   cutGuide.visible = true;
   placeKnobs();
 }
-for (const id of ['cloth-split', 'cloth-split-move', 'cloth-split-turn', 'cloth-split-lean', 'cloth-lean', 'cloth-front', 'cloth-split-show', 'cloth-split-magnets', 'cloth-split-magnet-dia', 'cloth-split-magnet-thick', 'cloth-split-pads', 'cloth-split-dome']) for (const ev of ['input', 'change']) $(id).addEventListener(ev, updateCutGuide);
+for (const id of ['cloth-split', 'cloth-split-move', 'cloth-split-turn', 'cloth-split-lean', 'cloth-lean', 'cloth-front', 'cloth-split-show', 'cloth-split-magnets', 'cloth-split-magnet-dia', 'cloth-split-magnet-thick', 'cloth-split-pads', 'cloth-split-dome', 'cloth-split-dome-rise']) for (const ev of ['input', 'change']) $(id).addEventListener(ev, updateCutGuide);
 // magnets placed by hand belong to the kind of cut they were placed on
 $('cloth-split').addEventListener('change', () => { writeSites(null); updateCutGuide(); refreshCutView(); });
 
@@ -3092,7 +3098,8 @@ $('cut-hole').onclick = async () => {
       thickness: Number($<HTMLInputElement>('hole-thick').value),
       mode,
       skin: Number($<HTMLInputElement>('hole-skin').value),
-      dome: $<HTMLInputElement>('hole-dome').checked,
+      dome: domeChoice('hole-dome'),
+      domeRise: boxNumber('hole-dome-rise'),
     });
     const whole = gooseManifold;
     gooseManifold = result.model;

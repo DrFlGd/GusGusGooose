@@ -276,12 +276,12 @@ test('a garment is cut in two whatever its magnets: none asked for, or a wall to
   const pocket = Math.PI * 1.65 * 1.65 * 2.4, cone = (Math.PI * 1.65 * 1.65 * 1.65) / 3;
   const took = some.recut.whole.volume() - some.solid.volume(), want = sites.length * (pocket + 2 * cone);
   assert.ok(Math.abs(took - want) < 0.05 * want, `pockets took ${took} mm³ for ${sites.length}, ${want} expected`);
-  assert.ok(some.notes.some((n) => n.includes(`pointed roofs on ${2 * sites.length} of the ${2 * sites.length} pocket ends`)), some.notes.join('; '));
+  assert.ok(some.notes.some((n) => n.includes(`pointed domes on ${2 * sites.length} of the ${2 * sites.length} pocket ends`)), some.notes.join('; '));
   // without the roofs, the pockets are flat-ended cylinders
   const flat = await fit(banded, { splitMagnets: 4, splitDome: false });
   const tookFlat = flat.recut.whole.volume() - flat.solid.volume();
   assert.ok(Math.abs(tookFlat - flat.recut.sites!.length * pocket) < 0.05 * flat.recut.sites!.length * pocket, `flat pockets took ${tookFlat} mm³ for ${flat.recut.sites!.length}`);
-  assert.ok(!flat.notes.some((n) => n.includes('pointed roofs')), flat.notes.join('; '));
+  assert.ok(!flat.notes.some((n) => n.includes('domes on')), flat.notes.join('; '));
 });
 
 test('magnets placed by hand go where they are put, and the garment can be cut again without fitting it again', async () => {

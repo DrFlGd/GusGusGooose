@@ -153,6 +153,16 @@ test('a pocket gets a pointed roof that prints without support, as tall as the p
   // saved as an STL and read back it is still one solid (no slivers where the roof meets the pocket)
   for (const r of [tall]) assert.equal((await toManifold(parseStl(serializeStl(r.mesh)))).decompose().filter((p) => Math.abs(p.volume()) > 0).length, 1, 'one body after an STL round trip');
 
+  // the rise sets how far the peak stands over the magnet's top (0.1 mm of play below the pocket's end); rounded is a half ellipsoid
+  const low = await fitAccessory(goose, await toManifold(fromManifold(Manifold.cylinder(16, 10, 10, 64, false))), profile, { ...base, pocket: { domeRise: 1.6 } });
+  assert.ok(low.roof?.full && Math.abs(low.roof.height - 1.5) < 0.01, `roof ${JSON.stringify(low.roof)}`);
+  assert.ok(Math.abs(flat.volumeAfter - low.volumeAfter - (Math.PI * 9 * 1.5) / 3) < 0.15 * (Math.PI * 9 * 1.5) / 3, `a 1.5 mm cone took ${flat.volumeAfter - low.volumeAfter} mm³`);
+  const round = await fitAccessory(goose, await toManifold(fromManifold(Manifold.cylinder(16, 10, 10, 64, false))), profile, { ...base, pocket: { dome: 'rounded' } });
+  assert.ok(round.roof?.full && Math.abs(round.roof.height - pt.diameter / 2) < 0.01, `roof ${JSON.stringify(round.roof)}`);
+  const halfBall = (2 / 3) * Math.PI * 27;
+  assert.ok(Math.abs(flat.volumeAfter - round.volumeAfter - halfBall) < 0.1 * halfBall, `a rounded dome took ${flat.volumeAfter - round.volumeAfter} mm³, a half ball is ${halfBall}`);
+  assert.ok(round.solid.intersect(ball(floor + 2.4, 0.4)).volume() < 0.001, 'the rounded dome is open near its top');
+
   // a short part: the roof is cut flat lower down, keeping 0.8 mm of plastic over it
   const short = await fitAccessory(goose, await toManifold(fromManifold(Manifold.cylinder(8, 10, 10, 64, false))), profile, base);
   assert.ok(short.roof && !short.roof.full && short.roof.height > 0.5 && short.roof.height < VOID_D / 2, `roof ${JSON.stringify(short.roof)}`);

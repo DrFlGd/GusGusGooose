@@ -15,7 +15,7 @@
 
 import type { CrossSection as CrossSectionT, Manifold as ManifoldT } from 'manifold-3d';
 import type { IndexedMesh } from './stl.ts';
-import { DOME, fitRoof, fromManifold, fromManifoldTagged, manifold, roofHeight, roofSolid, scoped, scopedNow, toManifold, toManifoldTagged } from './fit.ts';
+import { domeStyle, fitRoof, fromManifold, fromManifoldTagged, manifold, riseFromMagnet, roofHeight, roofSolid, scoped, scopedNow, toManifold, toManifoldTagged, type DomeStyle, type RoofSpec } from './fit.ts';
 
 export interface BodyProfile {
   /** axis position */
@@ -119,10 +119,13 @@ export interface GarmentOptions {
   /** the magnets placed by hand, as [u, v] on the cut (see `cutPoint`); left out, they are placed by `planSites` */
   splitSites?: [number, number][];
   /**
-   * pointed roofs on the far ends of the magnet pockets (default on), so a half printed lying on its cut face needs no
-   * support in them; each as tall as the wall allows with 0.6 mm behind it (see `DOME` in fit.ts)
+   * domed roofs on the far ends of the magnet pockets, 'pointed' (the default; true means the same) or 'rounded', or
+   * false for flat ends, so a half printed lying on its cut face needs no support in them; each as tall as
+   * `splitDomeRise` asks or the wall allows, with 0.6 mm behind it (see `DOME` in fit.ts)
    */
-  splitDome?: boolean;
+  splitDome?: boolean | DomeStyle;
+  /** how far each dome's peak stands above the magnet's top face, mm (default: the magnet's radius) */
+  splitDomeRise?: number;
 }
 
 export const DEFAULT_GARMENT: GarmentOptions = {
@@ -720,9 +723,12 @@ async function splitGarmentWork(solid: ManifoldT, cav: Pick<Cavity, 'centre' | '
     const padded = sites.filter((s) => s.pad);
     if (padded.length) solid = solid.add(stand(Manifold.union(padded.map((s) => Manifold.cylinder(2 * (T + 0.2) + 1.6, padD / 2, padD / 2, 32, true).translate(s.u, s.v, 0)))));
     let cutter = stand(Manifold.union(sites.map((s) => Manifold.cylinder(2 * (T + 0.2), (D + 0.3) / 2, (D + 0.3) / 2, 32, true).translate(s.u, s.v, 0))));
-    if (o.splitDome !== false) {
-      // a pointed roof on each pocket's far end in each half, fitted to the wall round it (cropped to the pockets first)
-      const shape = { radius: (D + 0.3) / 2 }, floor = T + 0.2, reach = floor + roofHeight(shape, DOME.angle) + 2;
+    const style = domeStyle(o.splitDome);
+    if (style) {
+      // a domed roof on each pocket's far end in each half, fitted to the wall round it (cropped to the pockets first);
+      // its rise is asked from the magnet's top, which sits 0.2 mm below the pocket's end
+      const shape = { radius: (D + 0.3) / 2 }, floor = T + 0.2, rs: RoofSpec = { style, rise: riseFromMagnet(o.splitDomeRise, 0.2) };
+      const reach = floor + roofHeight(shape, rs) + 2;
       const near = solid.intersect(stand(Manifold.union(sites.map((s) => Manifold.cube([D + 4, D + 4, 2 * reach], true).translate(s.u, s.v, 0)))));
       const neg = (a: number[]) => a.map((x) => -x);
       const roofs: ManifoldT[] = [];
@@ -730,8 +736,8 @@ async function splitGarmentWork(solid: ManifoldT, cav: Pick<Cavity, 'centre' | '
         const at = cutPoint(cut, s.u, s.v);
         // each half's pocket, +Z from the cut into that half (the second frame turned half round its across)
         for (const frame of [[...cut.across, 0, ...cut.rise, 0, ...n, 0, ...at, 1], [...cut.across, 0, ...neg(cut.rise), 0, ...back, 0, ...at, 1]]) {
-          const frac = fitRoof(Manifold, near, frame, floor, shape, DOME.angle, 0.6);
-          if (frac > 0) roofs.push(roofSolid(Manifold, shape, DOME.angle, frac).translate([0, 0, floor]).transform(frame as any));
+          const frac = rs.rise === 0 ? 0 : fitRoof(Manifold, near, frame, floor, shape, rs, 0.6);
+          if (frac > 0) roofs.push(roofSolid(Manifold, shape, rs, frac).translate([0, 0, floor]).transform(frame as any));
           if (frac >= 0.999) roofed++;
           else if (frac > 0) cutShort++;
         }
@@ -748,9 +754,9 @@ async function splitGarmentWork(solid: ManifoldT, cav: Pick<Cavity, 'centre' | '
   if (o.splitSites) { if (left) note += `; ${left} placed by hand ${left === 1 ? 'was' : 'were'} left out, the wall being too thin there`; }
   else if (M && !sites.length) note += `: the wall at the cut is nowhere the ${need.toFixed(1)} mm a ${D} mm disc needs. Use smaller discs, a thicker wall, or pads`;
   else if (sites.length < 2 * M) note += ` (${2 * M} wanted; the wall is thick enough in fewer places)`;
-  if (sites.length && o.splitDome !== false) {
+  if (sites.length && domeStyle(o.splitDome)) {
     const flat = 2 * sites.length - roofed - cutShort;
-    note += `; pointed roofs on ${roofed} of the ${2 * sites.length} pocket ends${cutShort ? `, ${cutShort} cut short` : ''}${flat ? `, ${flat} flat (the wall too thin behind them)` : ''}`;
+    note += `; ${domeStyle(o.splitDome)} domes on ${roofed} of the ${2 * sites.length} pocket ends${cutShort ? `, ${cutShort} cut short` : ''}${flat ? `, ${flat} flat (the wall too thin behind them)` : ''}`;
   }
   warnings.push(note);
   return { solid, parts, plane: { normal: n, offset: d }, cut, section, sites };
