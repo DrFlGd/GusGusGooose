@@ -18,6 +18,7 @@
     "smoke:library": "vite build && node scripts/library-smoke.mjs",
     "smoke:natural": "vite build && node scripts/natural-smoke.mjs",
     "smoke:free": "vite build && node scripts/free-smoke.mjs",
+    "smoke:paint": "vite build && node scripts/paint-smoke.mjs",
     "detect": "node src/cli.ts detect",
     "fit": "node src/cli.ts fit",
     "hole": "node src/cli.ts hole",

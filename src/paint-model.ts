@@ -13,7 +13,7 @@ import {
   bakePaint, CORNERS, cloneTree, collapse, encodePaint, forEachLeaf, majority, setLeaf, splitLong,
   type BakedPaint, type Bary, type PaintNode,
 } from './paint-tree.ts';
-import { faceAdjacency, faceNormals, floodRegion } from './paint-fill.ts';
+import { faceAdjacency, faceNormals, floodRegion, type FloodOptions } from './paint-fill.ts';
 
 /** A screen picture of what to paint: per pixel a palette index, or −1 for nothing; row 0 at the top. */
 export interface LabelImage { labels: Int16Array; width: number; height: number }
@@ -24,6 +24,29 @@ export interface StampView {
   project(x: number, y: number, z: number): [number, number];
   /** whether mesh triangle `f` is what shows at that pixel (or one touching it, which is close enough at a pixel) */
   visible(f: number, x: number, y: number): boolean;
+}
+
+export interface Point { x: number; y: number; z: number }
+
+export type BrushShape = 'sphere' | 'circle' | 'square';
+
+export interface BrushOptions {
+  /** a ball (default), or a circle or square as the camera sees it */
+  shape?: BrushShape;
+  /** the camera's right, up and forward, unit vectors (for a circle or square) */
+  axes?: { right: number[]; up: number[]; forward: number[] };
+  /** how deep a circle or square reaches either way along the view (default the radius) */
+  depth?: number;
+  /** the faces under the centres: the paint spreads over the surface from them */
+  seeds?: number[];
+  /** whether a face looks towards the camera at all (faces that do not take no paint) */
+  facing?: (f: number) => boolean;
+  /** whether the camera sees the point (x, y, z) of face f */
+  visible?: (f: number, x: number, y: number, z: number) => boolean;
+  /** split no finer than this (mm) to follow what shows: about a pixel */
+  visibleEdge?: number;
+  /** split no finer than this (mm) to follow the brush's edge */
+  minEdge?: number;
 }
 
 export interface StampOptions {
@@ -130,53 +153,153 @@ export class PaintModel {
   }
 
   /**
-   * Paints everything within `radius` of `p`, splitting the triangles its
-   * edge crosses until the pieces are under `minEdge` (default 4 % of the
-   * radius, between 0.03 and 0.4 mm). Returns how many triangles changed.
+   * Paints a brush dab, or several along a stroke: every part of the
+   * surface inside the brush's shape at any of the `centres`, splitting the
+   * triangles its edge crosses until the pieces are under `minEdge`
+   * (default 4 % of the radius, between 0.01 and 0.4 mm).
+   *
+   * The shape is a ball (`sphere`, the default), or a `circle` or `square`
+   * as the camera sees it, `radius` across from the middle and `depth` deep
+   * either way along the view. With `seeds` (the faces under the centres)
+   * it spreads over the surface from them, so a separate part that the shape
+   * happens to reach (the far side of a thin wall, the next fold) is left
+   * alone; without, it takes every face in reach. With `visible`, only the
+   * pieces the camera can see take paint, split down to `visibleEdge` where
+   * that changes inside a triangle. Returns how many triangles changed.
    */
-  brush(p: { x: number; y: number; z: number }, radius: number, material: number, minEdge = Math.min(0.4, Math.max(0.03, radius * 0.04))): number {
-    const c = this.centroids, r2 = radius * radius;
+  brush(centres: Point | Point[], radius: number, material: number, options: BrushOptions | number = {}): number {
+    const o: BrushOptions = typeof options === 'number' ? { minEdge: options } : options;
+    const at = Array.isArray(centres) ? centres : [centres];
+    if (!at.length) return 0;
+    const shape = o.shape ?? 'sphere';
+    const minEdge = o.minEdge ?? Math.min(0.4, Math.max(0.01, radius * 0.04));
+    const depth = o.depth ?? radius;
+    const visEdge = Math.max(minEdge, o.visibleEdge ?? minEdge);
+    const r2 = radius * radius;
+    // each centre's frame: the camera's right, up and forward (the world's axes for a ball)
+    const ax = o.axes ?? { right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, 1] };
+    const R = ax.right, U = ax.up, F = ax.forward;
+    const nc = at.length;
+    const cx = at.map((p) => p.x), cy = at.map((p) => p.y), cz = at.map((p) => p.z);
+    // the brush in the frame of centre i: a point's (x, y, z), written into L
+    const L = [0, 0, 0];
+    const toLocal = (q: number[], i: number) => {
+      const dx = q[0] - cx[i], dy = q[1] - cy[i], dz = q[2] - cz[i];
+      L[0] = dx * R[0] + dy * R[1] + dz * R[2]; L[1] = dx * U[0] + dy * U[1] + dz * U[2]; L[2] = dx * F[0] + dy * F[1] + dz * F[2];
+      return L;
+    };
+    const insideOne = (q: number[], i: number): boolean => {
+      if (shape === 'sphere') return (q[0] - cx[i]) ** 2 + (q[1] - cy[i]) ** 2 + (q[2] - cz[i]) ** 2 <= r2;
+      const l = toLocal(q, i);
+      if (Math.abs(l[2]) > depth) return false;
+      return shape === 'circle' ? l[0] * l[0] + l[1] * l[1] <= r2 : Math.abs(l[0]) <= radius && Math.abs(l[1]) <= radius;
+    };
+    const inside = (q: number[]) => { for (let i = 0; i < nc; i++) if (insideOne(q, i)) return true; return false; };
+    /** all three corners in the brush at one centre (each shape is convex, so then all of the triangle is) */
+    const allIn = (a: number[], b: number[], c: number[]) => { for (let i = 0; i < nc; i++) if (insideOne(a, i) && insideOne(b, i) && insideOne(c, i)) return true; return false; };
+    const la = [0, 0, 0], lb = [0, 0, 0], lc = [0, 0, 0];
+    /** whether the triangle misses the brush at centre i (may say no for a near miss: the split then sorts it out) */
+    const missesOne = (a: number[], b: number[], c: number[], i: number): boolean => {
+      if (shape === 'sphere') return pointTriangle2(cx[i], cy[i], cz[i], a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]) > r2;
+      toLocal(a, i); la[0] = L[0]; la[1] = L[1]; la[2] = L[2];
+      toLocal(b, i); lb[0] = L[0]; lb[1] = L[1]; lb[2] = L[2];
+      toLocal(c, i); lc[0] = L[0]; lc[1] = L[1]; lc[2] = L[2];
+      if ((la[2] > depth && lb[2] > depth && lc[2] > depth) || (la[2] < -depth && lb[2] < -depth && lc[2] < -depth)) return true;
+      return shape === 'circle' ? pointTriangle2D2(0, 0, la, lb, lc) > r2 : !squareMeetsTriangle(radius, la, lb, lc);
+    };
+    const misses = (a: number[], b: number[], c: number[]) => { for (let i = 0; i < nc; i++) if (!missesOne(a, b, c, i)) return false; return true; };
+    const vis = o.visible;
+    const M = [0, 0, 0];
+    /** how much of a piece the camera sees, by its corners and middle: 2 all, 1 some, 0 none */
+    const seen = (f: number, a: number[], b: number[], c: number[]): number => {
+      if (!vis) return 2;
+      M[0] = (a[0] + b[0] + c[0]) / 3; M[1] = (a[1] + b[1] + c[1]) / 3; M[2] = (a[2] + b[2] + c[2]) / 3;
+      let n = 0;
+      for (const q of [a, b, c, M]) if (vis(f, q[0], q[1], q[2])) n++;
+      return n === 4 ? 2 : n ? 1 : 0;
+    };
     const A = [0, 0, 0], B = [0, 0, 0], C = [0, 0, 0];
     const P = this.mesh.positions, T = this.mesh.triangles;
     const corner = (v: number, out: number[]) => { out[0] = P[v * 3]; out[1] = P[v * 3 + 1]; out[2] = P[v * 3 + 2]; return out; };
-    const d2 = (q: number[]) => (q[0] - p.x) ** 2 + (q[1] - p.y) ** 2 + (q[2] - p.z) ** 2;
+    const e2 = minEdge * minEdge, v2 = visEdge * visEdge;
     let changed = 0;
-    const visit = (f: number, n: PaintNode, depth: number): boolean => {
+    const visit = (f: number, n: PaintNode, level: number): boolean => {
       this.point(f, n.v[0], A); this.point(f, n.v[1], B); this.point(f, n.v[2], C);
-      if (d2(A) <= r2 && d2(B) <= r2 && d2(C) <= r2) {
-        if (!n.children && n.material === material) return false;
-        setLeaf(n, material);
-        return true;
-      }
-      if (triangleDistance2(p, A, B, C) > r2) return false;
+      if (misses(A, B, C)) return false;
       if (!n.children && n.material === material) return false;
-      const e2 = minEdge * minEdge;
-      const long: [boolean, boolean, boolean] = [dist2(A, B) > e2, dist2(B, C) > e2, dist2(C, A) > e2];
-      if (!(long[0] || long[1] || long[2]) || depth >= MAX_DEPTH) {
+      const whole = allIn(A, B, C), s = seen(f, A, B, C);
+      if (whole && s === 2) { setLeaf(n, material); return true; }
+      const ab = dist2(A, B), bc = dist2(B, C), ca = dist2(C, A);
+      // nothing of a smallish piece shows: behind something
+      if (s === 0 && Math.max(ab, bc, ca) < 36 * v2) return false;
+      // split where the brush's edge crosses, finer than `minEdge`; where only the view changes, to about a pixel
+      const t2 = whole ? v2 : s === 2 ? e2 : Math.max(e2, v2);
+      const long: [boolean, boolean, boolean] = [ab > t2, bc > t2, ca > t2];
+      if (!(long[0] || long[1] || long[2]) || level >= MAX_DEPTH) {
         // small enough: all of it or none, by its middle
-        const m = [(A[0] + B[0] + C[0]) / 3, (A[1] + B[1] + C[1]) / 3, (A[2] + B[2] + C[2]) / 3];
-        if (d2(m) > r2) return false;
+        M[0] = (A[0] + B[0] + C[0]) / 3; M[1] = (A[1] + B[1] + C[1]) / 3; M[2] = (A[2] + B[2] + C[2]) / 3;
+        if (!inside(M) || (vis && !vis(f, M[0], M[1], M[2]))) return false;
         setLeaf(n, material);
         return true;
       }
       if (!n.children) splitLong(n, long);
       let any = false;
-      for (const ch of n.children!) if (visit(f, ch, depth + 1)) any = true;
+      for (const ch of n.children!) if (visit(f, ch, level + 1)) any = true;
       return any;
     };
-    for (let f = 0; f < this.count; f++) {
-      const dx = c[f * 3] - p.x, dy = c[f * 3 + 1] - p.y, dz = c[f * 3 + 2] - p.z;
-      const reach = radius + this.radii[f];
-      if (dx * dx + dy * dy + dz * dz > reach * reach) continue;
+    const paintFace = (f: number) => {
+      if (o.facing && !o.facing(f)) return;
+      if (!this.trees.has(f) && this.faceMaterial[f] === material) return;
       corner(T[f * 3], A); corner(T[f * 3 + 1], B); corner(T[f * 3 + 2], C);
-      if (d2(A) <= r2 && d2(B) <= r2 && d2(C) <= r2) { if (this.setFace(f, material)) changed++; continue; }
-      if (!this.trees.has(f) && this.faceMaterial[f] === material) continue;
-      if (triangleDistance2(p, A, B, C) > r2) continue;
+      if (allIn(A, B, C) && seen(f, A, B, C) === 2) { if (this.setFace(f, material)) changed++; return; }
       if (visit(f, this.editTree(f), 0)) changed++;
       this.settle(f);
+    };
+    // how far from a centre a triangle's middle can be and the triangle still reach the brush
+    const reach = shape === 'sphere' ? radius : Math.hypot(radius * (shape === 'square' ? Math.SQRT2 : 1), depth);
+    const c = this.centroids;
+    const near = (f: number) => {
+      for (let i = 0; i < nc; i++) {
+        const dx = c[f * 3] - cx[i], dy = c[f * 3 + 1] - cy[i], dz = c[f * 3 + 2] - cz[i], r = reach + this.radii[f];
+        if (dx * dx + dy * dy + dz * dz <= r * r) return true;
+      }
+      return false;
+    };
+    const touched = (f: number) => {
+      if (!near(f)) return false;
+      corner(T[f * 3], A); corner(T[f * 3 + 1], B); corner(T[f * 3 + 2], C);
+      return !misses(A, B, C);
+    };
+    const seeds = o.seeds?.filter((f) => f >= 0 && f < this.count);
+    if (seeds?.length) {
+      // over the surface from the faces under the centres, through every face the brush touches
+      const adj = this.faceAdjacency;
+      const seenFace = new Set<number>();
+      const stack: number[] = [];
+      for (const f of seeds) if (!seenFace.has(f)) { seenFace.add(f); stack.push(f); }
+      while (stack.length) {
+        const f = stack.pop()!;
+        if (!touched(f)) continue;
+        paintFace(f);
+        for (let k = 0; k < 3; k++) {
+          const g = adj[f * 3 + k];
+          if (g >= 0 && !seenFace.has(g)) { seenFace.add(g); stack.push(g); }
+        }
+      }
+    } else {
+      for (let f = 0; f < this.count; f++) if (touched(f)) paintFace(f);
     }
     if (changed) this.changed();
     return changed;
+  }
+
+  /** The colour of leaf `leaf` of triangle `face` (−1: the triangle's own, or its main colour when it is painted in part). */
+  materialAt(face: number, leaf = -1): number {
+    const t = this.trees.get(face);
+    if (!t || leaf < 0) return this.faceMaterial[face];
+    let k = 0, m = this.faceMaterial[face];
+    forEachLeaf(t, (l) => { if (k++ === leaf) m = l.material; });
+    return m;
   }
 
   /**
@@ -263,15 +386,18 @@ export class PaintModel {
   /**
    * Bucket fill from leaf `leaf` of triangle `face` (−1: the whole
    * triangle): the connected region of its colour, not across creases
-   * sharper than `maxAngleDeg`. Returns how many triangles changed.
+   * sharper than the angle (see `FloodOptions`: `smart` lets it round
+   * organic surfaces, `specks` takes in small patches it went round).
+   * Returns how many triangles changed.
    */
-  bucket(face: number, leaf: number, material: number, maxAngleDeg: number): number {
-    if (!this.trees.size) return this.paintFaces(floodRegion(this.faceAdjacency, this.faceNormals, this.faceMaterial, face, maxAngleDeg), material);
+  bucket(face: number, leaf: number, material: number, options: number | Omit<FloodOptions, 'mesh'>): number {
+    const o = typeof options === 'number' ? { maxAngleDeg: options } : options;
+    if (!this.trees.size) return this.paintFaces(floodRegion(this.faceAdjacency, this.faceNormals, this.faceMaterial, face, { ...o, mesh: this.mesh }), material);
     const b = this.bakedWithAdjacency();
     let seed = -1;
     for (let i = 0; i < b.baked.source.length; i++) if (b.baked.source[i] === face && (leaf < 0 || b.baked.leafIndex[i] === leaf)) { seed = i; break; }
     if (seed < 0) return 0;
-    const region = floodRegion(b.adjacency!, b.normals!, b.baked.faceMaterial, seed, maxAngleDeg);
+    const region = floodRegion(b.adjacency!, b.normals!, b.baked.faceMaterial, seed, { ...o, mesh: b.baked.mesh });
     const whole = new Set<number>(), parts = new Map<number, Set<number>>();
     for (const i of region) {
       const f = b.baked.source[i], k = b.baked.leafIndex[i];
@@ -749,4 +875,34 @@ export class TriangleGrid {
     }
     return bestD <= within * within ? [best, bestD] : [0, Infinity];
   }
+}
+
+/** Squared distance from the point (px, py) to the triangle abc projected on its first two coordinates. */
+function pointTriangle2D2(px: number, py: number, a: number[], b: number[], c: number[]): number {
+  const cross = (u: number[], v: number[]) => (v[0] - u[0]) * (py - u[1]) - (v[1] - u[1]) * (px - u[0]);
+  const s1 = cross(a, b), s2 = cross(b, c), s3 = cross(c, a);
+  if ((s1 >= 0 && s2 >= 0 && s3 >= 0) || (s1 <= 0 && s2 <= 0 && s3 <= 0)) return 0;
+  const seg = (u: number[], v: number[]) => {
+    const dx = v[0] - u[0], dy = v[1] - u[1], l2 = dx * dx + dy * dy;
+    const t = l2 > 0 ? Math.max(0, Math.min(1, ((px - u[0]) * dx + (py - u[1]) * dy) / l2)) : 0;
+    return (u[0] + dx * t - px) ** 2 + (u[1] + dy * t - py) ** 2;
+  };
+  return Math.min(seg(a, b), seg(b, c), seg(c, a));
+}
+
+/** Whether the square |x|, |y| ≤ h meets the triangle abc projected on its first two coordinates (separating axes). */
+function squareMeetsTriangle(h: number, a: number[], b: number[], c: number[]): boolean {
+  if (Math.min(a[0], b[0], c[0]) > h || Math.max(a[0], b[0], c[0]) < -h) return false;
+  if (Math.min(a[1], b[1], c[1]) > h || Math.max(a[1], b[1], c[1]) < -h) return false;
+  for (const [u, v] of [[a, b], [b, c], [c, a]]) {
+    const nx = v[1] - u[1], ny = u[0] - v[0]; // the side's normal
+    const pu = nx * u[0] + ny * u[1];
+    const w = [a, b, c].find((q) => q !== u && q !== v)!;
+    const pw = nx * w[0] + ny * w[1];
+    const r = h * (Math.abs(nx) + Math.abs(ny)); // the square's reach along the normal
+    // the triangle spans [lo, hi] along the side's normal, the square [−r, r]: apart, they do not meet
+    const lo = Math.min(pu, pw), hi = Math.max(pu, pw);
+    if (r < lo || -r > hi) return false;
+  }
+  return true;
 }

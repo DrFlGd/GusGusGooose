@@ -360,3 +360,7 @@ details.help p { margin: 6px 0 0; }
 .make-bar #cloth-result { max-height: 7.6em; overflow-y: auto; margin: 8px 0 0; }
 .make-bar #cloth-result:empty { display: none; }
 .make-bar #cloth-next { margin: 6px 0 0; }
+/* the paint tools wrap onto a second row rather than squeeze */
+#paint-tools { flex-wrap: wrap; }
+#paint-tools button { flex: 1 0 auto; min-width: 58px; }
+#brush-shape { margin-bottom: 6px; }
