@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { manifold } from '../src/fit.ts';
@@ -347,7 +348,7 @@ test('with form fit the hem is drawn in with the front above it, though no body 
 async function realGoose() {
   const { readStl } = await import('../src/stl-node.ts');
   const { toManifold } = await import('../src/fit.ts');
-  return toManifold(readStl(new URL('../goose/goose.stl', import.meta.url).pathname));
+  return toManifold(readStl(fileURLToPath(new URL('../goose/goose.stl', import.meta.url))));
 }
 
 // shorts, front at -y: a waist tube, a seat closing it and two solid legs, as a downloaded model often comes
