@@ -33,8 +33,9 @@ await loaded();
 await page.setInputFiles('#accessory-file', { name: 'puck.stl', mimeType: 'application/octet-stream', buffer: puckStl(9, 8, 64) });
 await waitStatus(() => document.getElementById('status').textContent.includes('Place it'));
 await page.selectOption('#point', 'head');
-await page.fill('#spin-num', '30');
-await page.dispatchEvent('#spin-num', 'change');
+// on a magnet the model turns on its own, apart from its plug
+await page.fill('#turn-z-num', '30');
+await page.dispatchEvent('#turn-z-num', 'change');
 await page.click('#fit');
 await waitStatus(() => document.getElementById('fit-result').textContent.startsWith('Fitted'));
 await page.click('.tabs button[data-tab="paint"]');
@@ -113,10 +114,10 @@ const kept = { desc: await page.inputValue('#lib-desc'), tags: await page.inputV
 console.log('5. after reload:', JSON.stringify(kept));
 check(kept.desc.endsWith('edited.') && kept.tags === 'red, puck, santa' && kept.col === 'christmas', 'the edited details did not survive a reload');
 
-// 6. open it again: the head, the spin, the fit and the red paint are back
+// 6. open it again: the head, the turn, the fit and the red paint are back
 await page.click('#lib-open');
 await waitStatus(() => document.getElementById('status').textContent.startsWith('Opened Red head puck'), 180000);
-const reopened = await page.evaluate(() => ({ point: document.getElementById('point').value, spin: document.getElementById('spin').value, fit: document.getElementById('fit-result').textContent, areas: window.__goose.paintAreas, tab: document.querySelector('.tabs button.active').dataset.tab, current: document.getElementById('library-current').textContent }));
+const reopened = await page.evaluate(() => ({ point: document.getElementById('point').value, spin: document.getElementById('turn-z').value, fit: document.getElementById('fit-result').textContent, areas: window.__goose.paintAreas, tab: document.querySelector('.tabs button.active').dataset.tab, current: document.getElementById('library-current').textContent }));
 console.log('6.', await status(), JSON.stringify(reopened));
 check(reopened.point === 'head' && reopened.spin === '30' && reopened.fit.startsWith('Fitted'), 'the placement or the fit did not come back');
 check(reopened.areas && Math.abs((reopened.areas[3] ?? 0) - areasBefore[3]) < 1, 'the paint did not come back');
