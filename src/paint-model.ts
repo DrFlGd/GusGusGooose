@@ -553,7 +553,12 @@ export class PaintModel {
       if (!exact) for (const t of recent) if (t >= 0 && grid.distance2(t, x, y, z) <= tol * tol && (!flat || facing(t))) return labels[t];
       const [t, d] = grid.nearest(x, y, z, flat ? facing : undefined, 0.5, exact ? 1e-5 : tol); // a place on a triangle has none nearer
       if (d <= tol * tol) { recent[slot] = t; slot = (slot + 1) & 3; }
-      return labels[d < Infinity ? t : grid.nearest(x, y, z)[0]];
+      if (d < Infinity) return labels[t];
+      // nothing facing this way under it: the nearest old face facing this way a little further off (a magnet pocket stays
+      // on the magnet when the model moves, so its new walls lie where the old part was solid, and the outside just over
+      // them is not their colour), else the nearest face at all
+      if (flat) { const [u, du] = grid.nearest(x, y, z, facing, FAR_FACING); if (du < Infinity) return labels[u]; }
+      return labels[grid.nearest(x, y, z)[0]];
     };
     // a piece of the face, with the colour edges that could cross it (buf[from..to], those near its parent): it is one
     // colour when none comes within `tol` of it, else split along them
@@ -610,6 +615,9 @@ export class PaintModel {
     this.changed();
   }
 }
+
+/** How far a face with no old surface under it looks for an old face facing its way, in mm. */
+const FAR_FACING = 4;
 
 /**
  * The colour edges of a painted mesh: the sides between two triangles of
