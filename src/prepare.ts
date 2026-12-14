@@ -39,6 +39,31 @@ export interface PrepareOptions {
    * in front of the puck (`at` then only sets the puck's x).
    */
   puck?: { diameter: number; height: number; at?: [number, number]; attach?: 'under' | 'behind' };
+  /**
+   * cut part of the model away before anything else is added: a plane across
+   * one of its axes as turned to meet the goose (z: across its height), `at`
+   * mm from its low end along that axis (through the middle of the other
+   * two), leaned by `tilt` degrees (about the next axis, then the one after),
+   * keeping the part on the `keep` side ('high': above it, or toward +x, +y)
+   */
+  crop?: Crop;
+}
+
+export interface Crop { axis: 'x' | 'y' | 'z'; at: number; tilt: [number, number]; keep: 'high' | 'low' }
+
+/** The crop's plane in the model's frame as turned and scaled: a point on it and its normal toward the kept side. */
+export function cropPlane(crop: Crop, bb: { min: ArrayLike<number>; max: ArrayLike<number> }): { point: [number, number, number]; normal: [number, number, number] } {
+  const i = 'xyz'.indexOf(crop.axis), j = (i + 1) % 3, k = (i + 2) % 3;
+  const point: [number, number, number] = [0, 1, 2].map((d) => (bb.min[d] + bb.max[d]) / 2) as [number, number, number];
+  point[i] = bb.min[i] + crop.at;
+  // the axis leaned by the first tilt toward the next axis, then by the second toward the one after
+  const a = (crop.tilt[0] * Math.PI) / 180, b = (crop.tilt[1] * Math.PI) / 180;
+  const n: [number, number, number] = [0, 0, 0];
+  n[i] = Math.cos(a) * Math.cos(b);
+  n[j] = Math.sin(a) * Math.cos(b);
+  n[k] = Math.sin(b);
+  const s = crop.keep === 'high' ? 1 : -1;
+  return { point, normal: [n[0] * s, n[1] * s, n[2] * s] };
 }
 
 export const DEFAULT_PREPARE: PrepareOptions = { down: '-z', scale: 1, centre: 'bbox' };
@@ -62,6 +87,12 @@ export interface Prepared {
   fill?: { floor: number; depth: number; volume: number };
   /** where the puck went, in the model's frame before it slid onto the puck */
   puck?: { at: [number, number] };
+  /** the model on its own, without the plug or puck (the same as `solid` when there is neither) */
+  body: ManifoldT;
+  /** the plug and the puck that hold the magnet, on their own, in the same frame; absent when there is neither */
+  mount?: ManifoldT;
+  /** the crop's plane in the prepared frame (a point on it, its normal toward the kept side), and how far the model reached along the crop's axis before the cut */
+  crop?: { point: [number, number, number]; normal: [number, number, number]; length: number; size: number; removed: number };
   /**
    * The model as loaded → the prepared model (column-major 4x4: the turn, the
    * scale and the moves). A point on the model maps the same way whatever was
@@ -119,6 +150,22 @@ async function prepareAccessoryWork(raw: ManifoldT, opts: PrepareOptions): Promi
     scale = footprint > 0 ? opts.width / footprint : 1;
   }
   if (scale !== 1) { m = m.scale(scale); bb = m.boundingBox(); transform = transform.map((v, i) => (i % 4 === 3 ? v : v * scale)); }
+  // the crop, in the model's frame as turned and scaled; its plane follows the moves below
+  let cropAt: { point: [number, number, number]; normal: [number, number, number]; length: number; size: number; removed: number; before: number[] } | undefined;
+  const warnings: string[] = [];
+  if (opts.crop) {
+    const plane = cropPlane(opts.crop, bb);
+    const i = 'xyz'.indexOf(opts.crop.axis);
+    const before = m.volume();
+    // a thousandth of a millimetre into the part kept: a cut right along a face of the model would leave a skin of
+    // that face behind on the cut
+    const kept = m.trimByPlane(plane.normal, plane.normal[0] * plane.point[0] + plane.normal[1] * plane.point[1] + plane.normal[2] * plane.point[2] + 1e-3);
+    const size = Math.hypot(bb.max[0] - bb.min[0], bb.max[1] - bb.min[1], bb.max[2] - bb.min[2]);
+    const length = bb.max[i] - bb.min[i];
+    if (kept.isEmpty()) warnings.push('the crop keeps nothing of the model, so it was not cut; move the cut line or keep the other side');
+    else { m = kept; bb = m.boundingBox(); }
+    cropAt = { ...plane, length, size, removed: kept.isEmpty() ? 0 : before - kept.volume(), before: transform.slice() };
+  }
   let cx = (bb.min[0] + bb.max[0]) / 2, cy = (bb.min[1] + bb.max[1]) / 2;
   if (opts.centre === 'footprint') {
     // centre of the bounding box of the lowest 2 mm, where the model meets the goose
@@ -128,7 +175,6 @@ async function prepareAccessoryWork(raw: ManifoldT, opts: PrepareOptions): Promi
   }
   m = m.translate(-cx, -cy, -bb.min[2]);
   move(-cx, -cy, -bb.min[2]);
-  const warnings: string[] = [];
   let fill: Prepared['fill'];
   if (opts.fill && opts.fill > 0) {
     const f = await fillCavity(m, opts.fill);
@@ -141,8 +187,13 @@ async function prepareAccessoryWork(raw: ManifoldT, opts: PrepareOptions): Promi
       warnings.push('no hollow found above the magnet axis to fill');
     }
   }
+  // the plug and the puck are kept apart from the model as well as joined to it, so the app can leave them on the
+  // magnet while the model moves
+  let body = m;
+  let mount: ManifoldT | undefined;
   if (opts.plug && opts.plug.diameter > 0 && opts.plug.height > 0) {
-    m = m.add(Manifold.cylinder(opts.plug.height, opts.plug.diameter / 2, opts.plug.diameter / 2, 96, false));
+    mount = Manifold.cylinder(opts.plug.height, opts.plug.diameter / 2, opts.plug.diameter / 2, 96, false);
+    m = m.add(mount);
   }
   let puck: Prepared['puck'];
   if (opts.puck && opts.puck.diameter > 0 && opts.puck.height > 0) {
@@ -159,20 +210,33 @@ async function prepareAccessoryWork(raw: ManifoldT, opts: PrepareOptions): Promi
       const overlap = Math.min(1.5, (sb.max[1] - sb.min[1]) / 2);
       const at: [number, number] = [x, sb.max[1] + r - overlap];
       const cyl = Manifold.cylinder(opts.puck.height, r, r, 64, false).translate(at[0], at[1], bb.min[2]);
-      m = m.add(cyl).translate(-at[0], -at[1], -bb.min[2]);
-      move(-at[0], -at[1], -bb.min[2]);
+      const shift: [number, number, number] = [-at[0], -at[1], -bb.min[2]];
+      m = m.add(cyl).translate(...shift);
+      body = body.translate(...shift);
+      mount = (mount ? mount.add(cyl) : cyl).translate(...shift);
+      move(...shift);
       puck = { at };
     } else {
       const at = opts.puck.at ?? footprintPole(m);
       const sink = Math.min(1, Math.max(0.2, (bb.max[2] - bb.min[2]) / 2));
       const cyl = Manifold.cylinder(opts.puck.height + sink, r, r, 64, false).translate(at[0], at[1], -opts.puck.height);
-      m = m.add(cyl).translate(-at[0], -at[1], opts.puck.height);
-      move(-at[0], -at[1], opts.puck.height);
+      const shift: [number, number, number] = [-at[0], -at[1], opts.puck.height];
+      m = m.add(cyl).translate(...shift);
+      body = body.translate(...shift);
+      mount = (mount ? mount.add(cyl) : cyl).translate(...shift);
+      move(...shift);
       puck = { at };
     }
   }
   bb = m.boundingBox();
-  return { solid: m, scale, size: [bb.max[0] - bb.min[0], bb.max[1] - bb.min[1], bb.max[2] - bb.min[2]], fill, puck, transform, warnings };
+  let crop: Prepared['crop'];
+  if (cropAt) {
+    // the plane went through the same moves as the model since the cut: the turned and scaled frame → the prepared one
+    const { before, ...plane } = cropAt;
+    const there = mul4(transform, invertSimilarity(before));
+    crop = { ...plane, point: applyMatrix(there, plane.point) };
+  }
+  return { solid: m, body, mount, scale, size: [bb.max[0] - bb.min[0], bb.max[1] - bb.min[1], bb.max[2] - bb.min[2]], fill, puck, crop, transform, warnings };
 }
 
 /** The point deepest inside the model's footprint (its outline seen from above), by a grid search; the footprint's centre when it has no area. */

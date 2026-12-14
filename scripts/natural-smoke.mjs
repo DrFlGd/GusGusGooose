@@ -80,9 +80,12 @@ await page.waitForFunction(() => document.getElementById('cloth-model').textCont
 const panel = await page.evaluate(() => ({
   fit: document.getElementById('cloth-fit').value, natural: !document.getElementById('fit-natural').classList.contains('hidden'), wrap: !document.getElementById('fit-wrap').classList.contains('hidden'),
   push: !document.getElementById('nat-push-row').classList.contains('hidden'), button: document.getElementById('wrap-garment').textContent,
+  back: document.getElementById('nat-back').value,
 }));
 console.log('1.', JSON.stringify(panel));
-check(panel.fit === 'natural' && panel.natural && !panel.wrap && panel.push && panel.button === 'Fit loaded model', 'the natural fit is not the default for a loaded model');
+check(panel.fit === 'natural' && panel.natural && !panel.wrap && panel.button === 'Fit loaded model', 'the natural fit is not the default for a loaded model');
+// the back is covered (over the tail) unless asked otherwise, so the push limit for an open back is not shown
+check(panel.back === 'cover' && !panel.push, `the back does not default to covered: ${panel.back}`);
 await page.waitForTimeout(600);
 await page.screenshot({ path: join(out, 'natural-1-placed.png') });
 // it is a garment: no accessory prompt, no puck under it, and no list of magnet positions beside it
@@ -91,7 +94,42 @@ console.log('1b.', JSON.stringify(asGarment));
 check(asGarment.status.includes('loaded as a garment') && !/[Pp]uck|Place it, then Fit/.test(asGarment.status), `the status is the accessory's: ${asGarment.status}`);
 check(!asGarment.points, 'the magnet positions still show on the Clothing tab');
 
+// 1c. the height range: two rings on the goose, shaped to it, at the bottom and top; a slider, a typed value or a drag of a ring's knob moves them
+const rings = () => page.evaluate(() => window.__goose.rings);
+let r = await rings();
+console.log('1c.', JSON.stringify(r));
+check(r.visible && r.lo === 40 && r.hi === 124 && r.loKnob && r.hiKnob && !r.hiDim, `the height range's rings do not show: ${JSON.stringify(r)}`);
+check(r.loSize[0] > 30 && r.loSize[0] < 110 && r.hiSize[0] < r.loSize[0], `the rings are not shaped to the goose: ${JSON.stringify(r)}`);
+await page.fill('#nat-bottom', '50');
+await page.dispatchEvent('#nat-bottom', 'input');
+r = await rings();
+check(r.lo === 50 && (await page.inputValue('#nat-bottom-range')) === '50', `typing the bottom did not move its ring and slider: ${JSON.stringify(r)}`);
+await page.locator('#nat-top-range').evaluate((el) => { el.value = '118'; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); });
+r = await rings();
+check(r.hi === 118 && (await page.inputValue('#nat-top')) === '118', `the top slider did not move its box and ring: ${JSON.stringify(r)}`);
+await page.waitForTimeout(200);
+const loKnob = (await rings()).loKnob;
+await page.mouse.move(loKnob[0], loKnob[1]);
+await page.mouse.down();
+await page.mouse.move(loKnob[0], loKnob[1] - 15, { steps: 3 });
+await page.mouse.move(loKnob[0], loKnob[1] - 30, { steps: 3 });
+await page.mouse.up();
+const draggedTo = Number(await page.inputValue('#nat-bottom'));
+console.log('    the lower ring dragged 30 px up: bottom', draggedTo, 'mm');
+check(draggedTo > 50 && (await rings()).lo === draggedTo, `dragging the lower ring's knob did not raise the bottom: ${draggedTo}`);
+// a typed size sets the top: the top ring dims and shows where the top edge lands
+await page.fill('#nat-size', '0.8');
+await page.dispatchEvent('#nat-size', 'input');
+r = await rings();
+check(r.hiDim && !r.hiKnob && r.hi !== 118 && (await page.locator('#nat-top-note').textContent()).includes('top edge'), `a typed size did not dim the top ring: ${JSON.stringify(r)}`);
+await page.fill('#nat-size', '');
+await page.dispatchEvent('#nat-size', 'input');
+for (const [id, v] of [['#nat-bottom', '40'], ['#nat-top', '124']]) { await page.fill(id, v); await page.dispatchEvent(id, 'input'); await page.dispatchEvent(id, 'change'); }
+check(!(await rings()).hiDim && (await rings()).lo === 40, 'the rings did not come back with the size on auto');
+
 // 2. back open: the wall is opened where the goose comes through
+await page.selectOption('#nat-back', 'open');
+check(await page.evaluate(() => !document.getElementById('nat-push-row').classList.contains('hidden')), 'the push limit does not show with the back open');
 const open = await fit();
 console.log('2.', open);
 check(open.includes('opened'), 'the back was not opened');
@@ -108,6 +146,24 @@ const covered = await fit();
 console.log('3.', covered);
 check(!covered.includes('opened'), 'the covered back was opened');
 await page.screenshot({ path: join(out, 'natural-3-back-covered.png') });
+// 3a. where it touches: the map colours the garment, then the body under it, and goes when the tab is left
+await page.check('#cloth-contact-on');
+await page.waitForFunction(() => window.__goose.contact.shown, null, { timeout: 120000 });
+const touch = await page.evaluate(() => window.__goose.contact);
+console.log('3a.', JSON.stringify(touch));
+check(touch.garmentMap && touch.garmentClose > 0 && touch.bodyClose > 0 && /cm²/.test(touch.summary), `the contact map shows nothing: ${JSON.stringify(touch)}`);
+check(!(await rings()).visible, 'the rings stay over the contact map');
+check((await page.locator('#cloth-contact-summary').textContent()) === touch.summary, 'the contact summary is not shown');
+await page.click('#cloth-contact-view [data-v="body"]');
+check((await page.evaluate(() => window.__goose.contact)).bodyMap, 'the body is not coloured');
+await page.screenshot({ path: join(out, 'natural-3a-contact-body.png') });
+await page.click('.tabs button[data-tab="paint"]');
+check(!(await page.evaluate(() => window.__goose.contact)).shown, 'the contact map stays on the Paint tab');
+await page.click('.tabs button[data-tab="clothing"]');
+check((await page.evaluate(() => window.__goose.contact)).shown, 'the contact map did not come back on the Clothing tab');
+await page.click('#cloth-contact-view [data-v="garment"]');
+await page.uncheck('#cloth-contact-on');
+check(!(await page.evaluate(() => window.__goose.contact)).shown && (await rings()).visible, 'the contact map did not go');
 
 // 3b. a handle: grabbed on the covered garment, its row or its dot sets where that part goes, and nothing is fitted until Apply
 const resultHas = async (text) => {

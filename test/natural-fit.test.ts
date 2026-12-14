@@ -342,3 +342,63 @@ test('with form fit the hem is drawn in with the front above it, though no body 
   assert.ok(hem > chest - 1.5, `the hem came in ${hem} mm under a front that came in ${chest} mm: it stands out`);
   assert.ok(drawn.solid.intersect(goose).volume() < 1);
 });
+
+// the real goose, for what stands under its body (legs) and its shoulders
+async function realGoose() {
+  const { readStl } = await import('../src/stl-node.ts');
+  const { toManifold } = await import('../src/fit.ts');
+  return toManifold(readStl(new URL('../goose/goose.stl', import.meta.url).pathname));
+}
+
+// shorts, front at -y: a waist tube, a seat closing it and two solid legs, as a downloaded model often comes
+async function shorts() {
+  const { Manifold } = await manifold();
+  const ring = (h: number, ro: number, ri: number) => Manifold.cylinder(h, ro, ro, 96, false).subtract(Manifold.cylinder(h + 2, ri, ri, 96, false).translate(0, 0, -1));
+  const waist = ring(16, 24, 22).translate(0, 0, 10);
+  const seat = Manifold.cylinder(4, 24, 24, 96, false).translate(0, 0, 6.5);
+  const legs = [-1, 1].map((sx) => Manifold.cylinder(7, 9, 9, 48, false).translate(sx * 12, 0, 0));
+  return Manifold.union([waist, seat, ...legs]);
+}
+
+test('leg holes: the model\'s legs are lined up with the goose\'s, the legs go through holes and the belly is covered', async () => {
+  const goose = await realGoose(), g = await shorts();
+  const r = await naturalFit(g, goose, { legHoles: true, floor: 0 });
+  assert.equal(r.solid.status(), 'NoError');
+  assert.ok(r.legs, r.notes.join('; '));
+  assert.equal(r.legs!.aligned, true, r.notes.join('; '));
+  assert.equal(r.legs!.centres.length, 2);
+  // nothing of the goose inside the garment
+  assert.ok(r.solid.intersect(goose).volume() < 1, `overlap ${r.solid.intersect(goose).volume()}`);
+  // under the belly the garment closes: its section a millimetre under the floor's top covers most of the belly's outline
+  const under = r.solid.slice(r.legs!.floor - 0.6).area(), belly = goose.slice(r.legs!.floor + 1.5).area();
+  assert.ok(under > 0.5 * belly, `under ${under.toFixed(0)} vs belly ${belly.toFixed(0)}`);
+  // split front and back, the cut goes through both legs
+  const sp = await naturalFit(g, goose, { legHoles: true, floor: 0, split: 'front-back', splitMagnets: 0 });
+  assert.equal(sp.parts?.length, 2);
+  assert.ok(sp.notes.some((n) => n.includes('through both leg holes')), sp.notes.join('; '));
+});
+
+// a pinafore, front at -y: a tube with two strap loops from its front over to its back
+async function pinafore() {
+  const { Manifold } = await manifold();
+  const R = 30, r = 27.6, H = 50;
+  const tube = Manifold.cylinder(H, R, R, 128, false).subtract(Manifold.cylinder(H + 2, r, r, 128, false).translate(0, 0, -1));
+  const strap = (x: number) => {
+    const ro = Math.sqrt(R * R - x * x) - 0.2, ri = ro - 2.4;
+    const ring = Manifold.cylinder(7, ro, ro, 96, true).subtract(Manifold.cylinder(9, ri, ri, 96, true)).rotate([0, 90, 0]);
+    return ring.trimByPlane([0, 0, 1], -1).scale([1, 1, 0.7]).translate(x, 0, H);
+  };
+  return Manifold.union([tube, strap(-14), strap(14)]);
+}
+
+test('straps: found, the outfit sized by its body, and the straps drawn in when it is split', async () => {
+  const goose = await realGoose(), g = await pinafore();
+  const r = await naturalFit(g, goose, { floor: 0, split: 'front-back', splitMagnets: 0 });
+  assert.ok(r.straps, r.notes.join('; '));
+  assert.equal(r.straps!.count, 2);
+  // the body's top lands where the goose narrows into its neck, not the straps' tops up the neck
+  assert.ok(r.straps!.from > 88 && r.straps!.from < 108, `straps from ${r.straps!.from}`);
+  assert.ok(r.drawn > 1, r.notes.join('; '));
+  const off = await naturalFit(g, goose, { floor: 0, straps: 'off' });
+  assert.equal(off.straps, undefined);
+});

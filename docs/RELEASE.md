@@ -1,12 +1,22 @@
-Gus Gus Goose 0.10.0: domed magnet pockets, so pockets that print facing down need no supports.
+Gus Gus Goose 0.11.0: move models apart from their plug, crop, better paint brushes and fill, and new clothing fit options.
 
-**Domed pocket ends.** A magnet pocket's far end can now be a dome instead of a flat ceiling the width of the magnet. Pick the shape under *Pocket and clearance* on the Accessory tab: *Pointed dome* (the default), *Rounded dome* or *Flat*. A pointed dome has 45° sides, so it prints without supports. A rounded dome flattens out near its top. The magnet still stops where the flat end was.
+**Move a model apart from its plug.** On the head, wings, beak and the otter's and bear's magnets, the plug or puck that holds the magnet now stays square on the magnet while the model moves on its own. A new *Move / Turn* block replaces Spin, Tilt and Slide there, with Right, Forward, Up, Turn, Tip forward and Lean right. Click the model for arrows or rings and drag. *Back onto the plug* resets the model, and *Put a spot on the plug* moves a clicked spot onto the plug's top. The fit warns when the model no longer reaches the plug. The neck band, face pieces and Prefitted keep the old controls.
 
-**Dome rise.** *Dome rise* sets how far the dome's peak stands above the magnet's top face. Leave it empty to make the dome as tall as the magnet's radius. Where the part is too thin behind the magnet, the dome is cut flat lower down to keep 0.8 mm of plastic over it, and the fit result says so.
+**Crop.** Prepare has a *Crop* cut: level or upright, with a position, two leans and which side to keep. The view shows the cut as a blue sheet you can drag, with the part cut away in red.
 
-**Split garments.** The magnet pockets in both halves get domes too, chosen under the split's *Magnets* (*Pocket ends* and *Dome rise*). They help when the halves are printed lying on their cut faces.
+**Paint brushes.** The brush now paints only the surface the camera sees, so the far side of a thin wall stays clean. Choose a *Circle*, *Square* or *Sphere* brush, down to 0.05 mm, with `[` and `]` to resize. There are new tools too: *Eraser* (E), *Pick* (I, or Alt-click), and Shift-click to draw a straight line. In Paint, pan with the middle button, Shift or Ctrl with the right button, or Space with the left.
 
-**The characters' own magnets** keep flat ends by default. On the Hole tab, *Hole end* starts at *Flat*, and a dome can be chosen for a hole that faces down as the character prints.
+**Smarter bucket.** Tiny slivers in a model no longer stop a fill. *Smart edges* lets a fill cross a coarse round surface while creases still stop it, and *Fill the small specks it skips* takes in small leftover patches.
+
+**Where clothing touches.** After a fit, *Show where it touches* colours the garment red where it touches the goose and orange where it nearly does, with a summary.
+
+**Height range.** *Sits from* is now a height range with two rings on the goose that you can drag.
+
+**Back covered by default.** Garments now cover the back over the tail by default. Saved builds keep what they stored.
+
+**Leg holes and straps.** An outfit can close under the belly with holes for the goose's legs. A model with legs of its own, like lederhosen, is sized and lined up with the goose's legs. Straps are laid on the shoulders and back when the outfit is split or has leg holes.
+
+**Fixes.** *Split by colour* no longer fails with "Aborted()" on some painted parts. Paint carried across a move no longer spreads onto the hidden walls of a domed magnet pocket.
 
 **Portable, no installer.** Download the file for your system, unzip it where you want the app to live, and run it. Saved builds go in `Gus Gus Goose Library` next to the app; Settings (the gear) can move the library.
 

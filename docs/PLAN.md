@@ -937,11 +937,9 @@ for the tests); `node scripts/face-smoke.ts` after `npx vite build`.
   what a build saved with the wrap does when opened (it opens with the wrap
   today), and take the wrap's fields and the *Fit* choice out of the Clothing
   tab. Shirts made in the app share the wrap's cavity code and stay.
-- **Hem and neck heights for the natural fit (Jerred, 2026-12-01).** The
-  natural fit seats a model by its own *Sits from ... up to* fields; the hem
-  and neck heights (and their two rings on the goose) only act on shirts and
-  the wrap. Letting them set where a loaded model's hem and neck land would
-  make the rings mean the same thing for every garment.
+- **Hem and neck heights for the natural fit (Jerred, 2026-12-01).** Done
+  2026-12-07: the natural fit's *Height range* has two rings on the goose
+  with drag knobs and sliders.
 
 ## Still needed from Jerred
 

@@ -59,14 +59,14 @@ export async function splitByMaterial(mesh: IndexedMesh, faceMaterial: Uint8Arra
     for (let t = 0; t < n; t++) if (faceMaterial[t] === m) faces.push(t);
     let skin = (await toManifold(skinMesh(mesh, faces, depth))).intersect(solid);
     if (taken) skin = skin.subtract(taken);
-    const pieces = skin.decompose().filter((p) => p.volume() > 0.05);
+    const pieces = piecesOf(skin).filter((p) => p.volume() > 0.05);
     if (!pieces.length) { warnings.push(`colour ${m + 1} has no volume left; its faces were too few or too thin`); continue; }
     skin = pieces.length === 1 ? pieces[0] : Manifold.union(pieces);
     taken = taken ? taken.add(skin) : skin;
     skins.push({ material: m, solid: skin });
   }
   let core = taken ? solid.subtract(taken) : solid;
-  const corePieces = core.decompose().filter((p) => p.volume() > 0.05);
+  const corePieces = piecesOf(core).filter((p) => p.volume() > 0.05);
   if (!corePieces.length) warnings.push('nothing is left for the base colour: the skins cover the whole part');
   else if (corePieces.length > 1) warnings.push(`the base is ${corePieces.length} separate pieces`);
   core = corePieces.length === 1 ? corePieces[0] : corePieces.length ? Manifold.union(corePieces) : core;
@@ -189,3 +189,13 @@ export function skinMesh(mesh: IndexedMesh, faces: number[], depth: number): Ind
   }
   return { positions: Float32Array.from(positions), triangles: Uint32Array.from(tris) };
 }
+/**
+ * The separate bodies of a solid, taken from it as a fresh solid (`asOriginal`): the engine (manifold-3d 3.5) aborts
+ * in `decompose` on some solids straight out of a run of booleans, such as the base left under a dozen painted skins
+ * on a part with a domed magnet pocket, and an abort stops the engine for the rest of the session. The parts are
+ * written as plain meshes, so nothing is lost by forgetting where each face came from.
+ */
+function piecesOf(m: ManifoldT): ManifoldT[] {
+  return m.asOriginal().decompose();
+}
+
